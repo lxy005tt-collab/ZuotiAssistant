@@ -611,6 +611,9 @@ private fun Paragraph(
             collectMath(node)
         }
     }
+    LocalCardFormulas.current?.let { batch ->
+        androidx.compose.runtime.SideEffect { formulaStates.values.forEach(batch::track) }
+    }
     val renderedMath = formulaStates.mapValues { it.value.value }
     val inlineContents = remember(node) {
         mutableMapOf<String, InlineTextContent>()

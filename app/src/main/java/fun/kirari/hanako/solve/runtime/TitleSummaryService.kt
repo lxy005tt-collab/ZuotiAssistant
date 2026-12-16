@@ -1,5 +1,6 @@
 package `fun`.kirari.hanako.solve.runtime
 
+import kotlinx.coroutines.ensureActive
 import `fun`.kirari.hanako.core.data.HistoryTitle
 import `fun`.kirari.hanako.core.data.historyMetadataFor
 import `fun`.kirari.hanako.core.data.normalizedHistoryMetadata
@@ -15,6 +16,15 @@ internal class TitleSummaryService(
     private val client: UnifiedLLMClient
 ) {
     suspend fun generate(result: ProcessingResult, models: ProcessingPipeline.ResolvedModels) {
+        try {
+            kotlinx.coroutines.withTimeout(90_000L) { generateAndSave(result, models) }
+        } catch (error: Exception) {
+            // A title is optional. Parent cancellation must still propagate.
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        }
+    }
+
+    private suspend fun generateAndSave(result: ProcessingResult, models: ProcessingPipeline.ResolvedModels) {
         val settings = repository.read()
         val preset = models.assistant
         if (!preset.titleSummary.enabled) return
@@ -23,20 +33,17 @@ internal class TitleSummaryService(
         val provider = models.textProvider ?: models.visionProvider ?: return
         val model = models.textModel.ifBlank { models.visionModel }
         if (model.isBlank()) return
-        val question = result.extractedText.ifBlank { result.lastSearchQuery.orEmpty() }
+        val question = result.questionText.ifBlank { result.lastSearchQuery.orEmpty() }
         val answer = result.latestAnswerText()
         if (question.isBlank() && answer.isBlank()) return
         val text = StringBuilder()
-        runCatching {
-            client.stream(
-                provider = provider,
-                model = model,
-                systemPrompt = "你是历史记录标题生成器，只输出一个简短标题，不要引号、编号或解释。",
-                userPrompt = "${preset.titleSummary.prompt}\n\n题目：\n$question\n\n解答：\n$answer",
-                firstDeltaTimeoutMillis = models.firstDeltaTimeoutMillis,
-                trustAllHttpsCertificates = models.trustAllHttpsCertificates
-            ).collect { event -> if (event is LlmEvent.TextDelta) text.append(event.text) }
-        }.getOrNull()
+        client.stream(
+            provider = provider,
+            model = model,
+            systemPrompt = "你是历史记录标题生成器，只输出一个简短标题，不要引号、编号或解释。",
+            userPrompt = "${preset.titleSummary.prompt}\n\n题目：\n$question\n\n解答：\n$answer",
+            firstDeltaTimeoutMillis = models.firstDeltaTimeoutMillis,
+        ).collect { event -> if (event is LlmEvent.TextDelta) text.append(event.text) }
         val title = text.toString().trim().replace("\n", " ").trim('"', '\'', '“', '”')
         if (title.isBlank()) return
         repository.update { current ->

@@ -1,5 +1,7 @@
 package fun.kirari.hanako.platform.capture.shizuku;
 
+import android.os.ParcelFileDescriptor;
+
 interface IShizukuShellService {
-    byte[] exec(in String[] command);
+    ParcelFileDescriptor capture();
 }

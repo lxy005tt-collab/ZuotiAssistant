@@ -4,21 +4,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Adjust
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import `fun`.kirari.hanako.core.data.FloatingWindowSettings
@@ -29,13 +24,25 @@ import kotlinx.coroutines.launch
 fun MoreSettingsScreen(
     scrollRoute: String,
     floatingWindowSettings: FloatingWindowSettings,
-    trustAllHttpsCertificates: Boolean,
+    onOpenOverlayPermission: () -> Unit,
+    completionNotifications: Boolean,
+    onCompletionNotifications: (Boolean) -> Unit,
     onUpdateFloatingWindowSettings: (FloatingWindowSettings) -> Unit,
-    onToggleTrustAllHttpsCertificates: (Boolean) -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val allowed = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        allowed.value = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+        onPauseOrDispose { }
+    }
+    val request = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        allowed.value = granted
+        onCompletionNotifications(granted)
+    }
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    var connectionExpanded by rememberSaveable { mutableStateOf(trustAllHttpsCertificates) }
     RegisterScrollToTopHandler(route = scrollRoute) {
         coroutineScope.launch { listState.animateScrollToItem(0) }
     }
@@ -51,17 +58,30 @@ fun MoreSettingsScreen(
                     OutlinedButton(onClick = { onUpdateFloatingWindowSettings(FloatingWindowSettings()) }) { Text("重置") }
                 }) {
                 FloatingWindowSettingsCard(floatingWindowSettings, onUpdateFloatingWindowSettings)
+                OutlinedButton(onClick = onOpenOverlayPermission, modifier = Modifier.fillMaxWidth()) {
+                    Text("权限设置")
+                }
             }
         }
         item {
-            MoreSettingCard(Icons.Default.Security, "高级连接", "自建 API 的连接兼容选项。",
-                trailing = {
-                    TextButton(onClick = { connectionExpanded = !connectionExpanded }) {
-                        Text(if (connectionExpanded) "收起" else "展开")
-                    }
-                }) {
-                if (connectionExpanded) TrustAllHttpsSwitch(trustAllHttpsCertificates, onToggleTrustAllHttpsCertificates)
-            }
+            SwitchSettingRow(
+                title = "自动处理完成通知",
+                subtitle = if (allowed.value) "自动处理完成后发送系统通知" else "通知未授权，点击文字打开系统设置",
+                checked = completionNotifications && allowed.value,
+                onTextClick = {
+                    val intent = android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:${context.packageName}"))
+                    context.startActivity(intent)
+                },
+                onCheckedChange = { enabled ->
+                    if (enabled && !allowed.value && android.os.Build.VERSION.SDK_INT >= 33) {
+                        request.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    } else if (enabled && !allowed.value) {
+                        context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.parse("package:${context.packageName}")))
+                    } else onCompletionNotifications(enabled)
+                }
+            )
         }
         item { Spacer(Modifier.height(80.dp)) }
     }

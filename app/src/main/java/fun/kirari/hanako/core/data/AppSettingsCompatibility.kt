@@ -36,3 +36,25 @@ internal fun Json.decodeCompatibleAppSettings(raw: String): AppSettings {
     }
     return decodeFromJsonElement<AppSettings>(JsonObject(root)).normalize()
 }
+
+// Missing preferences denote a fresh install. Unreadable or newer data must remain untouched.
+internal fun Json.readStoredSettings(raw: String?): AppSettings? {
+    if (raw == null) return AppSettings().normalize()
+    return runCatching { decodeCompatibleAppSettings(raw) }.getOrNull()
+        ?.takeIf { it.schemaVersion <= StorageSchema.CURRENT_APP_DATA_VERSION }
+}
+
+internal fun Json.recoverStoredSettings(raw: String): AppSettings? {
+    val root = runCatching { parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
+    fun repairRoute(entry: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement {
+        val obj = entry as? JsonObject ?: return entry
+        val route = (obj["route"] as? JsonPrimitive)?.contentOrNull
+        val routes = `fun`.kirari.hanako.core.model.ProcessingRoute.values()
+        if (routes.any { it.name == route }) return entry
+        return JsonObject(obj + ("route" to JsonPrimitive(routes.first().name)))
+    }
+    val repaired = root.toMutableMap()
+    (root["history"] as? JsonArray)?.let { repaired["history"] = JsonArray(it.map(::repairRoute)) }
+    root["lastResult"]?.let { repaired["lastResult"] = repairRoute(it) }
+    return Json(this) { coerceInputValues = true }.readStoredSettings(JsonObject(repaired).toString())
+}

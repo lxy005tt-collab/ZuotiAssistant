@@ -5,6 +5,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -18,9 +23,12 @@ import `fun`.kirari.hanako.core.data.ScreenCaptureMethod
 import `fun`.kirari.hanako.core.model.ProcessingRoute
 import `fun`.kirari.hanako.platform.capture.CaptureLaunchMode
 import `fun`.kirari.hanako.feature.home.ui.components.HeroSection
+import `fun`.kirari.hanako.feature.home.ui.components.HomeCardInset
+import `fun`.kirari.hanako.feature.home.ui.components.HomeSettingRow
 
 @Composable
 internal fun HanakoHomeScreen(
+    onOpenQuestionBank: () -> Unit,
     settings: AppSettings,
     overlayEnabled: Boolean,
     hasOverlayPermission: Boolean,
@@ -34,9 +42,20 @@ internal fun HanakoHomeScreen(
         val context = LocalContext.current
         LazyColumn(
             modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(HomeCardInset),
+            verticalArrangement = Arrangement.spacedBy(HomeCardInset)
         ) {
+            item {
+                Surface(
+                    onClick = onOpenQuestionBank,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    HomeSettingRow("题库搜索", "按分类整理题目，搜索已导入的题库") {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
+                    }
+                }
+            }
             item {
                 HeroSection(
                     overlayEnabled = overlayEnabled,

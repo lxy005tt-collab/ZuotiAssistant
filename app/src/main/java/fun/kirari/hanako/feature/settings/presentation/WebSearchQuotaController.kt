@@ -50,12 +50,11 @@ internal class WebSearchQuotaController(
         job?.cancel()
         _state.value = WebSearchQuotaState(status = WebSearchQuotaStatus.LOADING)
         job = scope.launch {
-            val trustAll = settings.value.trustAllHttpsCertificates
             val result = runCatching {
                 tavilyUsageApi.getUsage(
                     baseUrl = provider.baseUrl,
                     apiKey = provider.apiKey,
-                    trustAllHttps = trustAll
+                    trustAllHttps = false
                 )
             }
             if (!isActive) return@launch

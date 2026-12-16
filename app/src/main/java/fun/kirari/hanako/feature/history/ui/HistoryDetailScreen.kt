@@ -42,10 +42,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.lazy.rememberLazyListState
 import `fun`.kirari.hanako.core.model.ProcessingResult
 import `fun`.kirari.hanako.core.model.QuotedFragment
-import `fun`.kirari.hanako.core.model.decodeHistoryBitmap
 import `fun`.kirari.hanako.core.model.displayedAnswerVersions
 import `fun`.kirari.hanako.core.model.latestAnswerText
-import `fun`.kirari.hanako.core.model.loadHistoryBitmap
 import `fun`.kirari.hanako.core.model.currentAssistantText
 import `fun`.kirari.hanako.core.ui.components.AnswerSwitchDirection
 import `fun`.kirari.hanako.core.ui.richtext.MarkdownLatexText
@@ -67,7 +65,7 @@ private fun historyQuoteViewer(
 ): HistoryQuoteViewer {
     val followUp = result.followUpTurns.firstOrNull { it.id == quote.anchor.messageId }
     return if (followUp == null) {
-        HistoryQuoteViewer(quote, result.extractedText.ifBlank { "图片题目" }, displayedAnswer.ifBlank { "暂无回答" })
+        HistoryQuoteViewer(quote, result.questionText.ifBlank { "图片题目" }, displayedAnswer.ifBlank { "暂无回答" })
     } else {
         HistoryQuoteViewer(quote, followUp.userText.ifBlank { "暂无问题" }, followUp.currentAssistantText().ifBlank { "暂无回答" })
     }
@@ -96,8 +94,11 @@ fun HistoryDetailScreen(
         result.displayedAnswerVersions()
     }
     val screenshots = remember(result.conversationScreenshotPaths, result.screenshotBase64) {
-        result.conversationScreenshotPaths.mapNotNull { it.loadHistoryBitmap() }.toMutableList().apply {
-            if (result.allScreenshotPaths.isEmpty()) result.screenshotBase64?.decodeHistoryBitmap()?.let { add(0, it) }
+        buildList {
+            if (result.allScreenshotPaths.isEmpty() && result.screenshotBase64 != null) {
+                add(HistoryScreenshot(null, result.screenshotBase64))
+            }
+            result.conversationScreenshotPaths.forEach { add(HistoryScreenshot(it)) }
         }
     }
     val listState = rememberLazyListState()
@@ -354,9 +355,10 @@ fun HistoryDetailScreen(
         RawTextSelectionSheet(rawText = it, onDismiss = { rawTextForSelection = null })
     }
     if (previewImageIndex in screenshots.indices) {
-        ImagePreviewOverlay(
+        val fullImage = screenshots[previewImageIndex].loadImage()
+        if (fullImage != null) ImagePreviewOverlay(
             visible = true,
-            bitmap = screenshots[previewImageIndex],
+            bitmap = fullImage,
             fileName = "hanako_history_${result.id}_$previewImageIndex",
             onDismiss = { previewImageIndex = -1 },
             sourceBounds = imageBounds
@@ -396,12 +398,12 @@ fun HistoryDetailScreen(
 
 private fun historyMessageItemIndex(
     result: ProcessingResult,
-    screenshots: List<android.graphics.Bitmap>,
+    screenshots: List<HistoryScreenshot>,
     messageId: String
 ): Int? {
     var index = 1 // header
     if (screenshots.isNotEmpty()) index++
-    if (result.route == `fun`.kirari.hanako.core.model.ProcessingRoute.OCR_THEN_LLM) {
+    if (result.hasQuestionTextBlock) {
         if (messageId == "${result.id}:initial-question") return index
         index++
     }

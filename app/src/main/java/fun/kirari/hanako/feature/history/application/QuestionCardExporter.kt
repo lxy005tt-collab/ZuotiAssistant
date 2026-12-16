@@ -3,6 +3,15 @@ package `fun`.kirari.hanako.feature.history.application
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import androidx.compose.runtime.CompositionLocalProvider
+import `fun`.kirari.hanako.core.ui.richtext.CardFormulas
+import `fun`.kirari.hanako.core.ui.richtext.LocalCardFormulas
+import `fun`.kirari.hanako.core.ui.image.writePng
+import android.view.ViewGroup
+import `fun`.kirari.hanako.core.data.HistoryCommandResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.foundation.background
@@ -28,62 +37,125 @@ class QuestionCardExporter(
     private val context: Context,
     private val repository: SettingsRepository
 ) {
-    fun deleteArtifacts(historyId: String) {
-        File(context.filesDir, "history_cards/$historyId").deleteRecursively()
+    private val exportLock = Mutex()
+    private val cards get() = File(context.filesDir, "history_cards")
+    private fun directory(id: String): File {
+        require(id.isNotBlank() && id != "." && id != ".." && File(id).name == id)
+        return File(cards, id)
     }
 
-    fun deleteAllArtifacts() {
-        File(context.filesDir, "history_cards").deleteRecursively()
+    suspend fun deleteArtifacts(historyId: String) = withContext(Dispatchers.IO) {
+        exportLock.withLock { directory(historyId).deleteRecursively() }
     }
 
-    suspend fun export(result: ProcessingResult): Result<QuestionCardArtifact> = runCatching {
-        val metadata = repository.read().historyMetadataFor(result)
-        val artifact = withContext(Dispatchers.Main.immediate) {
-            render(result, metadata)
-        }
-        repository.updateHistoryMetadata(result.id) { it.copy(questionCard = artifact) }
-        artifact
+    suspend fun deleteAllArtifacts() = withContext(Dispatchers.IO) {
+        exportLock.withLock { cards.deleteRecursively() }
     }
 
-    private fun render(result: ProcessingResult, metadata: HistoryRecordMetadata): QuestionCardArtifact {
-        val widthPx = (context.resources.displayMetrics.density * 420f).toInt().coerceAtLeast(1080)
-        val composeView = ComposeView(context)
-        composeView.setContent {
-            MaterialTheme {
-                QuestionCardContent(
-                    title = when (val title = metadata.title) {
-                        `fun`.kirari.hanako.core.data.HistoryTitle.Assistant -> result.assistantName
-                        is `fun`.kirari.hanako.core.data.HistoryTitle.Custom -> title.text.ifBlank { result.assistantName }
-                        is `fun`.kirari.hanako.core.data.HistoryTitle.AiSummary -> title.text.ifBlank { result.assistantName }
-                    },
-                    assistantName = result.assistantName,
-                    answer = result.latestAnswerText(),
-                    question = result.extractedText,
-                    createdAtMillis = result.createdAtMillis
-                )
+    suspend fun export(host: ViewGroup, historyId: String): Result<QuestionCardArtifact> = try {
+        exportLock.withLock {
+            val settings = repository.read()
+            val result = settings.history.firstOrNull { it.id == historyId } ?: error("题目已删除")
+            val metadata = settings.historyMetadataFor(result)
+            val file = File(directory(historyId), "${UUID.randomUUID()}.png")
+            var committed = false
+            try {
+                val bitmap = withContext(Dispatchers.Main.immediate) { render(host, result, metadata) }
+                val artifact = try {
+                    withContext(Dispatchers.IO) {
+                        file.parentFile?.mkdirs()
+                        FileOutputStream(file).use { bitmap.writePng(it) }
+                        QuestionCardArtifact(
+                            id = file.nameWithoutExtension,
+                            contentRevision = metadata.contentRevision,
+                            path = file.absolutePath,
+                            widthPx = bitmap.width,
+                            heightPx = bitmap.height,
+                            themeMode = "current-material-you",
+                            createdAtMillis = System.currentTimeMillis()
+                        )
+                    }
+                } finally {
+                    bitmap.recycle()
+                }
+                withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                    val update = repository.updateHistoryMetadata(historyId) {
+                        check(it.contentRevision == metadata.contentRevision) { "内容已更新，请重新创建题卡" }
+                        it.copy(questionCard = artifact)
+                    }
+                    check(update == HistoryCommandResult.Success) { "题目已删除" }
+                    committed = true
+                    metadata.questionCard?.path?.let { path ->
+                        val old = File(path)
+                        if (old.parentFile == file.parentFile && old != file && old.extension == "png") old.delete()
+                    }
+                }
+                Result.success(artifact)
+            } finally {
+                if (!committed) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { file.delete() }
             }
         }
-        composeView.measure(
-            android.view.View.MeasureSpec.makeMeasureSpec(widthPx, android.view.View.MeasureSpec.EXACTLY),
-            android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED)
-        )
-        val heightPx = composeView.measuredHeight.coerceAtLeast(1)
-        require(heightPx < 24_000) { "题目卡片过长，请分段导出" }
-        composeView.layout(0, 0, widthPx, heightPx)
-        val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
-        composeView.draw(Canvas(bitmap))
-        val directory = File(context.filesDir, "history_cards/${result.id}").apply { mkdirs() }
-        val file = File(directory, "${UUID.randomUUID()}.png")
-        FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        return QuestionCardArtifact(
-            id = file.nameWithoutExtension,
-            contentRevision = metadata.contentRevision,
-            path = file.absolutePath,
-            widthPx = widthPx,
-            heightPx = heightPx,
-            themeMode = "current-material-you",
-            createdAtMillis = System.currentTimeMillis()
-        )
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Result.failure(error)
+    }
+
+    private suspend fun render(host: ViewGroup, result: ProcessingResult, metadata: HistoryRecordMetadata): Bitmap {
+        check(host.isAttachedToWindow) { "页面已关闭，请重试" }
+        val widthPx = (host.resources.displayMetrics.density * 420f).toInt().coerceIn(1080, 1600)
+        val formulas = CardFormulas()
+        val composeView = ComposeView(host.context).apply {
+            visibility = android.view.View.INVISIBLE
+            importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        try {
+            composeView.setContent {
+                CompositionLocalProvider(LocalCardFormulas provides formulas) {
+                    MaterialTheme {
+                        QuestionCardContent(
+                            title = when (val title = metadata.title) {
+                                `fun`.kirari.hanako.core.data.HistoryTitle.Assistant -> result.assistantName
+                                is `fun`.kirari.hanako.core.data.HistoryTitle.Custom -> title.text.ifBlank { result.assistantName }
+                                is `fun`.kirari.hanako.core.data.HistoryTitle.AiSummary -> title.text.ifBlank { result.assistantName }
+                            },
+                            assistantName = result.assistantName,
+                            answer = result.latestAnswerText(),
+                            question = result.questionText,
+                            createdAtMillis = result.createdAtMillis
+                        )
+                    }
+                }
+            }
+            // Attach to the activity tree for its lifecycle, saved state and window recomposer.
+            host.addView(composeView, 0, ViewGroup.LayoutParams(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT))
+            val widthSpec = android.view.View.MeasureSpec.makeMeasureSpec(widthPx, android.view.View.MeasureSpec.EXACTLY)
+            val heightSpec = android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED)
+            composeView.measure(widthSpec, heightSpec)
+            formulas.awaitLayout()
+            check(composeView.isAttachedToWindow) { "页面已关闭，请重试" }
+            composeView.visibility = android.view.View.VISIBLE
+            composeView.forceLayout()
+            composeView.measure(widthSpec, heightSpec)
+            val heightPx = composeView.measuredHeight.coerceAtLeast(1)
+            require(heightPx < 24_000 && widthPx.toLong() * heightPx * 4 <= MAX_BITMAP_BYTES) { "题目卡片过长，请分段导出" }
+            composeView.layout(0, 0, widthPx, heightPx)
+            val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+            try {
+                composeView.draw(Canvas(bitmap))
+                return bitmap
+            } catch (failure: Throwable) {
+                bitmap.recycle()
+                throw failure
+            }
+        } finally {
+            if (composeView.parent === host) host.removeView(composeView)
+            composeView.disposeComposition()
+        }
+    }
+
+    private companion object {
+        const val MAX_BITMAP_BYTES = 48L * 1024 * 1024
     }
 }
 

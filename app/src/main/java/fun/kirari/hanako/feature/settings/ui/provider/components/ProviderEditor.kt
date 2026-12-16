@@ -1,5 +1,6 @@
 package `fun`.kirari.hanako.feature.settings.ui.provider.components
 
+import `fun`.kirari.hanako.feature.settings.ui.settings.TestCertificateSwitch
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import androidx.compose.animation.animateContentSize
@@ -95,6 +96,7 @@ fun ProviderEditor(
                                 kind = imported.kind,
                                 name = imported.name ?: provider.name,
                                 baseUrl = imported.baseUrl,
+                                testCertificateBaseUrl = null,
                                 apiKey = imported.apiKey
                             )
                         )
@@ -113,7 +115,7 @@ fun ProviderEditor(
             availableKinds = creatableProviderKinds(),
             enabled = !readOnly,
             onChange = { nextKind ->
-                onChange(provider.copy(kind = nextKind))
+                onChange(provider.copy(kind = nextKind, testCertificateBaseUrl = null))
             }
         )
 
@@ -128,7 +130,7 @@ fun ProviderEditor(
         EditableField(
             fieldKey = "${provider.id}:baseUrl",
             value = provider.baseUrl,
-            onCommit = { onChange(provider.copy(baseUrl = it)) },
+            onCommit = { onChange(provider.copy(baseUrl = it, testCertificateBaseUrl = null)) },
             label = "Base URL",
             readOnly = readOnly
         )
@@ -146,6 +148,15 @@ fun ProviderEditor(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
+
+        if (!readOnly && provider.canUseTestCertificate) {
+            TestCertificateSwitch(provider.allowTestCertificate) { enabled ->
+                onChange(provider.copy(testCertificateBaseUrl = provider.baseUrl.takeIf { enabled }))
+            }
+        } else if (provider.baseUrl.startsWith("http://", ignoreCase = true)) {
+            Text("HTTP 仅限本机 localhost 和 127.0.0.1 调试。其他地址请使用 HTTPS。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
 
         EditableField(

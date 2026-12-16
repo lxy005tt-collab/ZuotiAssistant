@@ -10,9 +10,9 @@ internal interface BinaryScreencap {
 }
 
 internal object ShellScreencap {
-    suspend fun captureBitmap(source: BinaryScreencap): Bitmap {
-        val png = withContext(Dispatchers.IO) { source.capturePng() }
-        return BitmapFactory.decodeByteArray(png, 0, png.size)
+    suspend fun captureBitmap(source: BinaryScreencap): Bitmap = withContext(Dispatchers.IO) {
+        val png = source.capturePng()
+        BitmapFactory.decodeByteArray(png, 0, png.size)
             ?: error("无法解码 screencap 输出的 PNG 数据")
     }
 }

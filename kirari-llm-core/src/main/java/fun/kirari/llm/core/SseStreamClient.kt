@@ -2,8 +2,11 @@ package `fun`.kirari.llm.core
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -20,7 +23,8 @@ import kotlin.coroutines.resumeWithException
 
 class SseStreamClient(
     private val client: OkHttpClient,
-    private val logger: LlmLogger = NoopLlmLogger
+    private val logger: LlmLogger = NoopLlmLogger,
+    private val idleTimeoutMillis: Long = 90_000L
 ) {
     private val tag = "KirariLlmSse"
 
@@ -41,17 +45,39 @@ class SseStreamClient(
             val finished = AtomicBoolean(false)
             val firstDeltaReceived = AtomicBoolean(false)
             var eventCount = 0
-            var eventSourceRef: EventSource? = null
-            var timeoutJobRef: Job? = null
+            val source = AtomicReference<EventSource?>()
+            // A single pending progress signal is sufficient. Only the deadline is conflated,
+            // never model text, tool arguments or terminal events.
+            val progress = Channel<Unit>(Channel.CONFLATED)
+            lateinit var watchdog: Job
 
             fun finish(block: () -> Unit) {
                 if (finished.compareAndSet(false, true)) {
-                    timeoutJobRef?.cancel()
-                    eventSourceRef?.cancel()
+                    watchdog.cancel()
+                    source.get()?.cancel()
                     block()
                 }
             }
 
+            watchdog = CoroutineScope(cont.context).launch(start = CoroutineStart.LAZY) {
+                var limit = firstDeltaTimeoutMillis
+                while (!finished.get()) {
+                    if (withTimeoutOrNull(limit) { progress.receive() } == null) {
+                        finish {
+                            val message = if (firstDeltaReceived.get()) "模型响应中断，等待后续内容超时"
+                                else "首字延迟超时（${limit / 1000} 秒）"
+                            cont.resumeWithException(SocketTimeoutException(message))
+                        }
+                        return@launch
+                    }
+                    limit = idleTimeoutMillis
+                }
+            }
+            cont.invokeOnCancellation {
+                finished.set(true)
+                watchdog.cancel()
+                source.get()?.cancel()
+            }
             val listener = object : EventSourceListener() {
                 override fun onOpen(eventSource: EventSource, response: Response) {
                     logger.i(tag, "stream opened code=${response.code} url=${request.url}")
@@ -64,6 +90,7 @@ class SseStreamClient(
                     data: String
                 ) {
                     try {
+                        if (finished.get()) return
                         eventCount += 1
                         if (eventCount <= 5 || eventCount % 25 == 0) {
                             logger.d(tag, "stream event#$eventCount type=$type id=$id dataLength=${data.length}")
@@ -75,7 +102,7 @@ class SseStreamClient(
                         val delta = result?.delta
                         if (!delta.isNullOrEmpty() || result?.activity == true) {
                             firstDeltaReceived.set(true)
-                            timeoutJobRef?.cancel()
+                            progress.trySend(Unit).getOrThrow()
                         }
                         if (!delta.isNullOrEmpty()) {
                             builder.append(delta)
@@ -101,7 +128,7 @@ class SseStreamClient(
                         !firstDeltaReceived.get() &&
                         (t is SocketTimeoutException || t?.message?.contains("timeout", ignoreCase = true) == true)
                     ) {
-                        SocketTimeoutException("自动模式首字延迟超时（${firstDeltaTimeoutMillis / 1000} 秒）")
+                        SocketTimeoutException("首字延迟超时（${firstDeltaTimeoutMillis / 1000} 秒）")
                     } else {
                         t
                     }
@@ -115,35 +142,13 @@ class SseStreamClient(
                 }
 
                 override fun onClosed(eventSource: EventSource) {
-                    logger.i(tag, "stream closed totalEvents=$eventCount outputLength=${builder.length} url=${request.url}")
-                    finish { cont.resume(builder.toString()) }
+                    finish { cont.resumeWithException(java.io.IOException("连接提前关闭，未收到完整回答")) }
                 }
             }
 
             val eventSource = EventSources.createFactory(client).newEventSource(request, listener)
-            eventSourceRef = eventSource
-            val timeoutJob = CoroutineScope(cont.context).launch {
-                delay(firstDeltaTimeoutMillis)
-                if (!firstDeltaReceived.get()) {
-                    logger.e(
-                        tag,
-                        "stream first delta timeout after ${firstDeltaTimeoutMillis}ms url=${request.url}",
-                        null
-                    )
-                    finish {
-                        cont.resumeWithException(
-                            SocketTimeoutException("自动模式首字延迟超时（${firstDeltaTimeoutMillis / 1000} 秒）")
-                        )
-                    }
-                }
-            }
-            timeoutJobRef = timeoutJob
-            cont.invokeOnCancellation {
-                if (finished.compareAndSet(false, true)) {
-                    timeoutJob.cancel()
-                    eventSource.cancel()
-                }
-            }
+            source.set(eventSource)
+            if (finished.get()) eventSource.cancel() else watchdog.start()
         }
     }
 }

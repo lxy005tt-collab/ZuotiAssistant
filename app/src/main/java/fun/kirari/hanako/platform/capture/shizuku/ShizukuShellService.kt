@@ -1,76 +1,83 @@
 package `fun`.kirari.hanako.platform.capture.shizuku
 
 import android.os.Build
-import android.os.SystemClock
-import android.util.Log
+import android.os.ParcelFileDescriptor
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
-import java.util.concurrent.atomic.AtomicReference
+import java.io.OutputStream
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 class ShizukuShellService : IShizukuShellService.Stub() {
-    override fun exec(command: Array<out String>?): ByteArray {
-        val safeCommand = command?.toList().orEmpty()
-        require(safeCommand.isNotEmpty()) { "command must not be empty" }
-
-        val process = ProcessBuilder(safeCommand)
-            .redirectErrorStream(false)
-            .start()
-        val stdout = AtomicReference<ByteArray>()
-        val stderr = AtomicReference("")
-        val stdoutError = AtomicReference<Throwable?>()
-        val stdoutThread = Thread({
-            runCatching { process.inputStream.use(::readAllBytesCompat) }
-                .onSuccess(stdout::set)
-                .onFailure(stdoutError::set)
-        }, "hanako-screencap-stdout").apply { start() }
-        val stderrThread = Thread({
-            runCatching { process.errorStream.bufferedReader().use { it.readText() } }
-                .onSuccess(stderr::set)
-        }, "hanako-screencap-stderr").apply { start() }
-
-        val deadline = SystemClock.elapsedRealtime() + COMMAND_TIMEOUT_MS
-        var exitCode: Int? = null
-        while (SystemClock.elapsedRealtime() < deadline) {
-            exitCode = runCatching { process.exitValue() }.getOrNull()
-            if (exitCode != null) break
-            SystemClock.sleep(PROCESS_POLL_INTERVAL_MS)
+    override fun capture(): ParcelFileDescriptor {
+        val (reader, writer) = ParcelFileDescriptor.createReliablePipe()
+        try {
+            Thread({ captureTo(writer) }, "hanako-capture-pipe").start()
+            return reader
+        } catch (failure: Throwable) {
+            reader.close()
+            writer.close()
+            throw failure
         }
-        if (exitCode == null) {
-            process.destroy()
-            SystemClock.sleep(PROCESS_DESTROY_GRACE_MS)
-            if (runCatching { process.exitValue() }.isFailure && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                process.destroyForcibly()
-            }
-            Log.e(LOG_TAG, "screencap command timed out")
-            error("Shizuku 截屏命令超时，请重启 Shizuku 后重试。")
-        }
+    }
 
-        stdoutThread.join(STREAM_JOIN_TIMEOUT_MS)
-        stderrThread.join(STREAM_JOIN_TIMEOUT_MS)
-        stdoutError.get()?.let { throw it }
-        val output = stdout.get() ?: error("读取 screencap 输出超时")
-        if (exitCode != 0) {
-            error(stderr.get().ifBlank { "命令执行失败，退出码=$exitCode" })
+    private fun captureTo(writer: ParcelFileDescriptor) {
+        val process = try {
+            ProcessBuilder("screencap", "-p").start()
+        } catch (failure: Exception) {
+            runCatching { writer.closeWithError("无法启动截图服务") }
+            return
         }
-        return output
+        fun stop() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) process.destroyForcibly() else process.destroy()
+        }
+        val timeout = watchdog.schedule({
+            runCatching { writer.closeWithError("Shizuku 截图超时") }
+            stop()
+        }, 15, TimeUnit.SECONDS)
+        val output = ParcelFileDescriptor.AutoCloseOutputStream(writer)
+        try {
+            // Drain diagnostics separately so they can neither block nor corrupt the image stream.
+            Thread({
+                runCatching {
+                    process.errorStream.use { errors ->
+                        val buffer = ByteArray(1024)
+                        while (errors.read(buffer) >= 0) Unit
+                    }
+                }
+            }, "hanako-capture-errors").start()
+            process.inputStream.use { copyCapture(it, output) }
+            check(process.waitFor() == 0)
+        } catch (error: Exception) {
+            runCatching { writer.closeWithError("Shizuku 截图失败，请检查服务或重试") }
+            stop()
+        } finally {
+            timeout.cancel(false)
+            runCatching { output.close() }
+            runCatching { process.outputStream.close() }
+        }
     }
 
     private companion object {
-        const val LOG_TAG = "HanakoShizuku"
-        const val COMMAND_TIMEOUT_MS = 15_000L
-        const val PROCESS_POLL_INTERVAL_MS = 50L
-        const val PROCESS_DESTROY_GRACE_MS = 200L
-        const val STREAM_JOIN_TIMEOUT_MS = 1_000L
+        val watchdog = ScheduledThreadPoolExecutor(1).apply { removeOnCancelPolicy = true }
     }
 }
 
-private fun readAllBytesCompat(inputStream: InputStream): ByteArray {
-    val output = ByteArrayOutputStream()
+internal fun copyCapture(input: InputStream, output: OutputStream, limit: Int = 48 * 1024 * 1024) {
     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+    var remaining = limit
     while (true) {
-        val count = inputStream.read(buffer)
-        if (count <= 0) break
+        val count = input.read(buffer)
+        if (count < 0) break
+        check(count <= remaining) { "截图过大" }
         output.write(buffer, 0, count)
+        remaining -= count
     }
+    check(remaining != limit) { "未收到截图数据" }
+}
+
+internal fun readCaptureBytes(input: InputStream): ByteArray {
+    val output = ByteArrayOutputStream()
+    copyCapture(input, output)
     return output.toByteArray()
 }

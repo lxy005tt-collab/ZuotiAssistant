@@ -71,7 +71,7 @@ data class StreamRequest(
     val messages: List<ChatMessage>? = null,
     val tools: List<ToolDef>? = null,
     val firstDeltaTimeoutMillis: Long,
-    val trustAllHttpsCertificates: Boolean,
+    val allowUserCertificates: Boolean,
     val reasoningEffort: ReasoningEffort = ReasoningEffort.AUTO
 ) {
     val hasImages: Boolean get() = imagesBase64.isNotEmpty()

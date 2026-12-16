@@ -13,6 +13,7 @@ internal class HanakoApplication : Application(), OverlayDependenciesProvider {
         private set
     override val overlayDependencies: OverlayDependencies
         get() = OverlayDependencies(
+            questionBank = container.questionBank,
             settingsRepository = container.settingsRepository,
             solveOperations = container.workflow.operations,
             providerModelsApi = container.providerModelsApi,

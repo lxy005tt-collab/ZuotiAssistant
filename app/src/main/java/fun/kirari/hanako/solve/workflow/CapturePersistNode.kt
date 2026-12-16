@@ -15,8 +15,18 @@ internal class CapturePersistNode(
 
     override suspend fun run(input: List<Bitmap>, ctx: WorkflowContext): NodeResult<CapturedImages> {
         val historyId = UUID.randomUUID().toString()
-        val screenshotPaths = input.mapIndexed { index, bitmap ->
-            bitmap.saveToHistoryFile(appContext, "${historyId}_$index")
+        val screenshotPaths = mutableListOf<String>()
+        try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                input.forEachIndexed { index, bitmap ->
+                    screenshotPaths += bitmap.saveToHistoryFile(appContext, "${historyId}_$index")
+                }
+            }
+        } catch (error: Throwable) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
+                `fun`.kirari.hanako.core.model.deleteHistoryScreenshots(appContext.filesDir, screenshotPaths.toSet())
+            }
+            throw error
         }
         return NodeResult(
             output = CapturedImages(

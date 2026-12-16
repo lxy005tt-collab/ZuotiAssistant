@@ -28,6 +28,7 @@ internal class OverlayAnswerController(
     private val uiState: MutableStateFlow<OverlayUiState>,
     private val solveOperations: SolveOperations,
     private val bubbleStateMachine: BubbleStateMachine,
+    private val discardScreenshots: suspend (List<String>) -> Unit,
     private val saveScreenshots: suspend (String, List<Bitmap>) -> List<String>
 ) {
     private val tag = "HanakoOverlayAnswer"
@@ -93,15 +94,33 @@ internal class OverlayAnswerController(
         bubbleStateMachine.forceState(BubbleState.Processing)
         scope.launch {
             try {
-                if (pendingScreenshotPaths.isEmpty()) pendingScreenshotPaths = saveScreenshots(result.id, captures)
+                if (!solveOperations.historyExists(result.id)) {
+                    discardDeletedConversation()
+                    process(captures)
+                    return@launch
+                }
+                val paths = pendingScreenshotPaths.ifEmpty { saveScreenshots(result.id, captures) }
+                if (uiState.value.result?.id != result.id || !solveOperations.historyExists(result.id)) {
+                    discardScreenshots(paths)
+                    if (uiState.value.result?.id == result.id) {
+                        discardDeletedConversation()
+                        process(captures)
+                    }
+                    return@launch
+                }
+                pendingScreenshotPaths = paths
                 val handle = solveOperations.continueConversation(
                     settings = state.settings,
                     historyId = result.id,
                     prompt = "请结合这次截图和已有对话继续解答。",
                     screenshotPaths = pendingScreenshotPaths
                 )
-                if (handle == null) showStartFailure(IllegalStateException("无法继续当前对话，请检查模型配置后重试"))
-                else observe(handle)
+                if (uiState.value.result?.id != result.id) return@launch
+                if (handle != null) observe(handle)
+                else if (!solveOperations.historyExists(result.id)) {
+                    discardDeletedConversation()
+                    process(captures)
+                } else showStartFailure(IllegalStateException("无法继续当前对话，请检查模型配置后重试"))
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -118,13 +137,23 @@ internal class OverlayAnswerController(
 
     fun startNewConversation() {
         if (uiState.value.working || uiState.value.capturing) return
+        resetConversation()
+    }
+
+    fun discardDeletedConversation() {
+        val pending = pendingScreenshotPaths
+        resetConversation()
+        if (pending.isNotEmpty()) scope.launch { discardScreenshots(pending) }
+    }
+
+    private fun resetConversation() {
         activeObservation?.cancel()
         activeObservation = null
         activeTaskId = null
         pendingCaptures = emptyList()
         pendingScreenshotPaths = emptyList()
         uiState.update {
-            it.copy(result = null, screenshot = null, selectedBitmap = null,
+            it.copy(result = null, screenshot = null, selectedBitmap = null, working = false,
                 liveAnswerText = "", liveOcrText = "", followUpDraft = "", composerVisible = false, error = null,
                 retryCapturePending = false, waitingForScreenshotAnswer = false, screenshotRetry = null,
                 sendingFollowUp = false, sheetVisible = false, settingsMenuVisible = false,
@@ -136,40 +165,74 @@ internal class OverlayAnswerController(
     fun regenerateCurrentResult() {
         val existingResult = uiState.value.result ?: return
         if (existingResult.automationAction != null || uiState.value.working || existingResult.id in uiState.value.busyHistoryIds) return
-        val bitmaps = existingResult.loadHistoryBitmaps()
-        val firstBitmap = bitmaps.firstOrNull()
-        if (firstBitmap == null) {
-            uiState.update { it.copy(error = "找不到原始截图，无法重新生成") }
+        uiState.update { it.copy(working = true) }
+        scope.launch {
+            val bitmaps = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { existingResult.loadHistoryBitmaps() }
+            if (uiState.value.result?.id != existingResult.id) return@launch
+            if (!solveOperations.historyExists(existingResult.id)) {
+                if (uiState.value.result?.id == existingResult.id) discardDeletedConversation()
+                return@launch
+            }
+            val firstBitmap = bitmaps.firstOrNull()
+            if (firstBitmap == null && existingResult.typedQuestion == null) {
+                uiState.update { it.copy(working = false, error = "找不到原始截图，无法重新生成") }
+                return@launch
+            }
+            uiState.update {
+                it.copy(
+                    selectedBitmap = firstBitmap,
+                    liveOcrText = "",
+                    liveAnswerText = "",
+                    error = null,
+                    working = true,
+                    sheetVisible = true,
+                    sheetMode = OverlaySheetMode.RESULT,
+                    result = existingResult.copy(detail = "正在重新生成")
+                )
+            }
+            val handle = runCatching {
+                solveOperations.regenerate(uiState.value.settings, existingResult, bitmaps)
+            }.onFailure(::showStartFailure).getOrNull()
+            if (handle == null) {
+                uiState.update { it.copy(working = false) }
+                return@launch
+            }
+            observe(handle)
+        }
+    }
+
+    private fun startTextQuestion(state: OverlayUiState, prompt: String) {
+        val handle = try {
+            solveOperations.startTextAnswer(state.settings, prompt)
+        } catch (error: Exception) {
+            showStartFailure(error)
+            uiState.update { it.copy(composerVisible = true) }
             return
         }
+        pendingCaptures = emptyList()
+        pendingScreenshotPaths = emptyList()
         uiState.update {
             it.copy(
-                selectedBitmap = firstBitmap,
-                liveOcrText = "",
-                liveAnswerText = "",
-                error = null,
-                working = true,
-                sheetVisible = true,
-                sheetMode = OverlaySheetMode.RESULT,
-                result = existingResult.copy(detail = "正在重新生成")
+                working = true, sendingFollowUp = false, error = null,
+                screenshot = null, selectedBitmap = null, retryCapturePending = false,
+                screenshotRetry = null, waitingForScreenshotAnswer = false,
+                liveOcrText = "", liveAnswerText = "", followUpDraft = "", composerVisible = false,
+                sheetVisible = true, settingsMenuVisible = false, sheetMode = OverlaySheetMode.RESULT
             )
-        }
-        val handle = runCatching {
-            solveOperations.regenerate(uiState.value.settings, existingResult, bitmaps)
-        }.onFailure(::showStartFailure).getOrNull()
-        if (handle == null) {
-            uiState.update { it.copy(working = false) }
-            return
         }
         observe(handle)
     }
 
     fun sendFollowUp(retry: Boolean = false) {
         val state = uiState.value
-        val result = state.result ?: return
-        if (state.working || result.id in state.busyHistoryIds) return
+        if (state.working || state.capturing || state.result?.id in state.busyHistoryIds) return
         val prompt = state.followUpDraft.trim()
         if (!retry && prompt.isBlank()) return
+        val result = state.result
+        if (result == null) {
+            if (!retry) startTextQuestion(state, prompt)
+            return
+        }
         uiState.update { it.copy(working = true, sendingFollowUp = true, error = null,
             waitingForScreenshotAnswer = retry && result.followUpTurns.lastOrNull()?.screenshotPaths?.isNotEmpty() == true) }
         scope.launch {

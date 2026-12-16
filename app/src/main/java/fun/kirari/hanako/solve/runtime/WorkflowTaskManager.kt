@@ -41,10 +41,12 @@ internal class WorkflowTaskManager(
     private val conversationWorkflow: ConversationWorkflowEngine,
     private val titleSummaryService: TitleSummaryService? = null,
     private val scope: CoroutineScope,
-    private val processingTimeoutMillis: Long = 90_000L
+    private val processingTimeoutMillis: Long = 90_000L,
+    private val deleteScreenshots: suspend (Set<String>) -> Unit = {}
 ) {
     private val tag = "HanakoWorkflowTasks"
     private val automationDeliveryMutex = Mutex()
+    private val historyDeletionMutex = Mutex()
     val tasks: StateFlow<Map<String, WorkflowTaskState>> = taskRegistry.tasks
     val liveResults: StateFlow<Map<String, ProcessingResult>> = resultStore.liveResults
     val pendingAutomationResults: StateFlow<Map<String, ProcessingResult>> = liveResults
@@ -62,7 +64,8 @@ internal class WorkflowTaskManager(
 
     fun startAnswerTask(
         models: ProcessingPipeline.ResolvedModels,
-        bitmaps: List<Bitmap>
+        bitmaps: List<Bitmap>,
+        typedQuestion: String? = null
     ): String {
         val taskId = java.util.UUID.randomUUID().toString()
         taskRegistry.register(taskId, historyId = null, kind = WorkflowTaskKind.ANSWER)
@@ -72,7 +75,9 @@ internal class WorkflowTaskManager(
             val answerText = StringBuilder()
             runCatching {
                 withTimeout(processingTimeoutMillis) {
-                    val (preparedBaseResult, capturedImages) = workflowFactory.prepareBaseResult(models, bitmaps)
+                    val (preparedBaseResult, capturedImages) = workflowFactory.prepareBaseResult(
+                        models, bitmaps, typedQuestion = typedQuestion
+                    )
                     baseResult = preparedBaseResult
                     taskRegistry.bindHistory(taskId, preparedBaseResult.id)
                     resultStore.upsert(preparedBaseResult)
@@ -80,6 +85,7 @@ internal class WorkflowTaskManager(
                     val workflowOutput = workflowFactory.runAnswerWorkflow(
                         models = models,
                         capturedImages = capturedImages,
+                        typedQuestion = preparedBaseResult.typedQuestion,
                         onOcrDelta = { text ->
                             resultStore.update(preparedBaseResult.id) { current ->
                                 current.copy(extractedText = text)
@@ -118,7 +124,7 @@ internal class WorkflowTaskManager(
                 }
                 taskRegistry.mark(taskId, WorkflowTaskStatus.SUCCESS)
             }.onFailure { error ->
-                if (error is CancellationException) {
+                if (error is CancellationException && error !is TimeoutCancellationException) {
                     withContext(NonCancellable) {
                         baseResult?.let { base ->
                             val cancelled = cancellationResult(base)
@@ -130,10 +136,10 @@ internal class WorkflowTaskManager(
                 }
                 AppDebugLogStore.e(tag, "answer task failed taskId=$taskId", error)
                 baseResult?.let { base ->
-                    val failed = failureResult(base, error)
+                    val failed = failureResult(resultStore.latest(base.id) ?: base, error)
                     resultStore.upsert(failed)
                 }
-                taskRegistry.mark(taskId, WorkflowTaskStatus.ERROR, error.message)
+                taskRegistry.mark(taskId, WorkflowTaskStatus.ERROR, failureMessage(error))
             }
         }
         taskRegistry.trackJob(taskId, job)
@@ -154,19 +160,20 @@ internal class WorkflowTaskManager(
         val job = scope.launch {
             val progressEvents = mutableListOf<ProcessingEvent>()
             val answerText = StringBuilder()
-            val (baseResult, capturedImages) = workflowFactory.prepareRegenerationBaseResult(
-                existingResult = existingResult,
-                models = models,
-                bitmaps = bitmaps
-            )
-            val startedResult = baseResult.withStartedAnswerVersionFrom(existingResult)
-            resultStore.upsert(startedResult)
-
             runCatching {
                 withTimeout(processingTimeoutMillis) {
+                    val (baseResult, capturedImages) = workflowFactory.prepareRegenerationBaseResult(
+                        existingResult = existingResult,
+                        models = models,
+                        bitmaps = bitmaps
+                    )
+                    val startedResult = baseResult.withStartedAnswerVersionFrom(existingResult)
+                    resultStore.upsert(startedResult)
+
                     val workflowOutput = workflowFactory.runAnswerWorkflow(
                         models = models,
                         capturedImages = capturedImages,
+                        typedQuestion = baseResult.typedQuestion,
                         onOcrDelta = { text ->
                             resultStore.update(historyId) { current ->
                                 current.copy(extractedText = text)
@@ -211,7 +218,7 @@ internal class WorkflowTaskManager(
                 resultStore.upsert(regenerated)
                 taskRegistry.mark(taskId, WorkflowTaskStatus.SUCCESS)
             }.onFailure { error ->
-                if (error is CancellationException) {
+                if (error is CancellationException && error !is TimeoutCancellationException) {
                     withContext(NonCancellable) {
                         resultStore.upsert(existingResult)
                     }
@@ -219,9 +226,9 @@ internal class WorkflowTaskManager(
                     return@onFailure
                 }
                 AppDebugLogStore.e(tag, "regenerate task failed taskId=$taskId historyId=$historyId", error)
-                val failed = failureResult(startedResult, error)
+                val failed = failureResult(resultStore.latest(historyId) ?: existingResult, error)
                 resultStore.upsert(failed)
-                taskRegistry.mark(taskId, WorkflowTaskStatus.ERROR, error.message)
+                taskRegistry.mark(taskId, WorkflowTaskStatus.ERROR, failureMessage(error))
             }
         }
         taskRegistry.trackJob(taskId, job)
@@ -284,7 +291,7 @@ internal class WorkflowTaskManager(
                 resultStore.upsert(result)
                 taskRegistry.mark(taskId, WorkflowTaskStatus.SUCCESS)
             }.onFailure { error ->
-                if (error is CancellationException) {
+                if (error is CancellationException && error !is TimeoutCancellationException) {
                     withContext(NonCancellable) {
                         baseResult?.let { base ->
                             val cancelled = cancellationResult(base)
@@ -296,10 +303,10 @@ internal class WorkflowTaskManager(
                 }
                 AppDebugLogStore.e(tag, "automation task failed taskId=$taskId", error)
                 baseResult?.let { base ->
-                    val failed = failureResult(base, error)
+                    val failed = failureResult(resultStore.latest(base.id) ?: base, error)
                     resultStore.upsert(failed)
                 }
-                taskRegistry.mark(taskId, WorkflowTaskStatus.ERROR, error.message)
+                taskRegistry.mark(taskId, WorkflowTaskStatus.ERROR, failureMessage(error))
             }
         }
         taskRegistry.trackJob(taskId, job)
@@ -325,33 +332,35 @@ internal class WorkflowTaskManager(
         val job = scope.launch {
             var startedResult: ProcessingResult? = null
             runCatching {
-                val prepared = conversationWorkflow.prepareTurn(
-                    existingResult = existingResult,
-                    models = models,
-                    intent = intent,
-                    turnId = turnId
-                )
-                startedResult = prepared.startedResult
-                resultStore.upsert(prepared.startedResult)
+                withTimeout(processingTimeoutMillis) {
+                    val prepared = conversationWorkflow.prepareTurn(
+                        existingResult = existingResult,
+                        models = models,
+                        intent = intent,
+                        turnId = turnId
+                    )
+                    startedResult = prepared.startedResult
+                    resultStore.upsert(prepared.startedResult)
 
-                val answer = StringBuilder()
-                withTimeout(models.firstDeltaTimeoutMillis.coerceAtLeast(90_000L)) {
+                    val answer = StringBuilder()
                     conversationWorkflow.runTurn(prepared) { delta ->
                         answer.append(delta)
                         resultStore.updateConversationTurn(historyId, turnId) { turn ->
-                            turn.withStreamingAssistantText(answer.toString())
+                            turn.withStreamingAssistantText(answer.toString()).copy(
+                                modelSummary = prepared.session.backupSummary ?: turn.modelSummary
+                            )
                         }
                     }
+                    require(answer.isNotBlank()) { "模型未返回文本内容" }
+                    resultStore.updateConversationTurnNow(historyId, turnId) { turn ->
+                        turn.withCommittedAssistantVersion()
+                    } ?: error("对话记录已被删除")
                 }
-                require(answer.isNotBlank()) { "模型未返回文本内容" }
-                resultStore.updateConversationTurnNow(historyId, turnId) { turn ->
-                    turn.withCommittedAssistantVersion()
-                } ?: error("对话记录已被删除")
             }.onSuccess {
                 AppDebugLogStore.i(tag, "conversation task success taskId=$taskId historyId=$historyId")
                 taskRegistry.mark(taskId, WorkflowTaskStatus.SUCCESS)
             }.onFailure { error ->
-                if (error is CancellationException) {
+                if (error is CancellationException && error !is TimeoutCancellationException) {
                     withContext(NonCancellable) {
                         startedResult?.let {
                             resultStore.updateConversationTurnNow(historyId, turnId) { turn ->
@@ -363,10 +372,10 @@ internal class WorkflowTaskManager(
                     return@onFailure
                 }
                 AppDebugLogStore.e(tag, "conversation task failed taskId=$taskId historyId=$historyId", error)
-                val message = error.message?.takeIf(String::isNotBlank) ?: "请求失败"
+                val message = failureMessage(error)
                 startedResult?.let {
                     resultStore.updateConversationTurnNow(historyId, turnId) { turn ->
-                        turn.withAssistantError(message)
+                        turn.withAssistantError(message, keepPartial = true)
                     }
                 }
                 taskRegistry.mark(taskId, WorkflowTaskStatus.ERROR, message)
@@ -384,22 +393,45 @@ internal class WorkflowTaskManager(
         taskRegistry.cancelRunningHistoryTasks(historyId)
     }
 
-    suspend fun removeHistoryResult(historyId: String) {
-        cancelHistoryTask(historyId)
-        resultStore.remove(historyId)
-            repository.update { current ->
-                current.copy(
-                    history = current.history.filterNot { it.id == historyId },
-                    historyMetadata = current.historyMetadata.filterNot { it.historyId == historyId },
-                    lastResult = current.lastResult?.takeUnless { it.id == historyId }
-                )
-            }
-    }
+    suspend fun removeHistoryResult(historyId: String) = deleteHistory(historyId)
 
-    suspend fun clearHistory() {
-        taskRegistry.cancelAll()
-        resultStore.clear()
-        repository.update { it.copy(history = emptyList(), historyMetadata = emptyList(), lastResult = null) }
+    suspend fun clearHistory() = deleteHistory(null)
+
+    private suspend fun deleteHistory(historyId: String?): Boolean = historyDeletionMutex.withLock {
+        fun matches(id: String) = historyId == null || historyId == id
+        fun ProcessingResult.paths() = conversationScreenshotPaths + listOfNotNull(screenshotPath)
+        if (historyId == null) taskRegistry.cancelAll() else cancelHistoryTask(historyId)
+        val live = liveResults.value.values.toList()
+        val removed = mutableSetOf<String>()
+        val ids = live.filter { matches(it.id) }.mapTo(mutableSetOf()) { it.id }
+        if (historyId != null) ids += historyId
+        if (historyId == null) resultStore.clear() else resultStore.remove(historyId)
+        withContext(NonCancellable) {
+            var applied = false
+            try {
+                repository.update { current ->
+                    val records = current.history + listOfNotNull(current.lastResult) + live
+                    val (deleted, kept) = records.partition { matches(it.id) }
+                    deleted.mapTo(ids) { it.id }
+                    removed.addAll(deleted.flatMap { it.paths() })
+                    removed.removeAll(kept.flatMap { it.paths() }.toSet())
+                    applied = true
+                    current.copy(
+                        history = current.history.filterNot { matches(it.id) },
+                        historyMetadata = current.historyMetadata.filterNot { matches(it.historyId) },
+                        lastResult = current.lastResult?.takeUnless { matches(it.id) }
+                    )
+                }
+                check(applied) { "历史记录暂时为只读" }
+            } catch (error: Exception) {
+                resultStore.restoreAfterFailedDelete(ids, live)
+                AppDebugLogStore.e(tag, "history deletion failed", error)
+                return@withContext false
+            }
+            ids.forEach(resultStore::remove)
+            if (removed.isNotEmpty()) deleteScreenshots(removed)
+            true
+        }
     }
 
     fun mergedHistory(persisted: List<ProcessingResult>): List<ProcessingResult> {
@@ -480,9 +512,16 @@ internal class WorkflowTaskManager(
             .forEach(resultStore::restore)
     }
 
+    private fun Throwable.isTimeout() =
+        this is TimeoutCancellationException || this is java.net.SocketTimeoutException
+
+    private fun failureMessage(error: Throwable) =
+        if (error.isTimeout()) "请求超时，内容可能不完整，请重试"
+        else error.message?.takeIf(String::isNotBlank) ?: "处理失败"
+
     private fun failureResult(base: ProcessingResult, error: Throwable): ProcessingResult {
-        val isTimeout = error is TimeoutCancellationException
-        val message = error.message?.ifBlank { null } ?: if (isTimeout) "请求超时（90 秒）" else "处理失败"
+        val isTimeout = error.isTimeout()
+        val message = failureMessage(error)
         return base.copy(
             status = if (isTimeout) ProcessingStatus.TIMEOUT else ProcessingStatus.ERROR,
             detail = message,

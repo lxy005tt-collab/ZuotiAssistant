@@ -15,9 +15,9 @@ class LlmClient(
     suspend fun stream(request: StreamRequest): Flow<LlmEvent> {
         logger.i(
             tag,
-            "stream provider=${request.provider.kind} model=${request.model} imageCount=${request.imagesBase64.size} hasTools=${request.tools != null} trustAllHttps=${request.trustAllHttpsCertificates}"
+            "stream provider=${request.provider.kind} model=${request.model} imageCount=${request.imagesBase64.size} hasTools=${request.tools != null} allowUserCertificates=${request.allowUserCertificates}"
         )
-        val sseClient = SseStreamClient(clientProvider.client(request.trustAllHttpsCertificates), logger)
+        val sseClient = SseStreamClient(clientProvider.client(request.allowUserCertificates), logger)
         val adapter = when (request.provider.kind) {
             ProviderKind.OPENAI_COMPATIBLE -> OpenAiChatAdapter(sseClient, json, logger)
             ProviderKind.OPENAI_RESPONSES -> OpenAiResponsesAdapter(sseClient, json, logger)

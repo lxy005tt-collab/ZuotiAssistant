@@ -27,6 +27,7 @@ internal class OverlayInteractionController(
     private val toggleWebSearch: () -> Unit,
     private val exitOverlay: () -> Unit,
     private val openAnswer: () -> Unit,
+    private val openBank: () -> Unit,
     private val newConversation: () -> Unit
 ) {
     private val tag = "HanakoOverlayInteraction"
@@ -162,6 +163,7 @@ internal class OverlayInteractionController(
         AppDebugLogStore.i(tag, "handleMenuSelect item=$item")
         when (item) {
             BubbleMenuItem.ShowAnswer -> openAnswer()
+            BubbleMenuItem.SearchBank -> openBank()
             BubbleMenuItem.NewConversation -> newConversation()
             BubbleMenuItem.SelectRegion -> selectRegion()
             BubbleMenuItem.ToggleSearch -> toggleWebSearch()

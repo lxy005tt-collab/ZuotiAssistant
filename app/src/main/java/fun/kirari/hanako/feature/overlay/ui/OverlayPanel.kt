@@ -36,7 +36,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.style.TextOverflow
 import `fun`.kirari.hanako.core.data.resolveModelName
 import `fun`.kirari.hanako.core.model.ProcessingRoute
-import `fun`.kirari.hanako.feature.overlay.state.BubbleMenuItem
+import `fun`.kirari.hanako.feature.bank.QuestionSearchField
+import `fun`.kirari.hanako.feature.overlay.window.BubbleMenuRegistry
+import `fun`.kirari.hanako.feature.overlay.window.CompactPanelLayout
 
 internal enum class AssistantSwitchDirection {
     PREVIOUS,
@@ -44,9 +46,28 @@ internal enum class AssistantSwitchDirection {
     PICKER
 }
 
+// This stays mounted while the menu, results and answer swap below it. Moving
+// the editor between sheets would interrupt the IME's composing text.
+@Composable
+internal fun OverlayBankSearch(viewModel: OverlayViewModel) {
+    val state by viewModel.uiState.collectAsState()
+    if (!BubbleMenuRegistry.showSearchField(state.settings.floatingWindow)) return
+    AnswerBubbleTheme(enabled = true) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            QuestionSearchField(
+                viewModel.questionBrowser, Modifier.fillMaxWidth(),
+                active = state.sheetVisible && !state.settingsMenuVisible &&
+                    state.sheetMode == OverlaySheetMode.QUESTION_BANK,
+                onActivate = viewModel::showQuestionBank
+            )
+        }
+    }
+}
+
 @Composable
 internal fun OverlayPanel(
     viewModel: OverlayViewModel,
+    compactLayout: CompactPanelLayout?,
     onDismiss: () -> Unit,
     onContentHeightChanged: (Int) -> Unit
 ) {
@@ -54,13 +75,19 @@ internal fun OverlayPanel(
     var modelPickerTarget by remember { mutableStateOf<ModelPurpose?>(null) }
     var moreExpanded by remember { mutableStateOf(false) }
     if (uiState.settingsMenuVisible) {
+        if (compactLayout == null) return
         AnswerBubbleTheme(enabled = true) {
-            CompactOverlaySettings(uiState.settings,
+            CompactOverlaySettings(uiState.settings, compactLayout,
                 busy = uiState.working || uiState.capturing,
-                onSelect = { item ->
-                    viewModel.handleMenuSelect(item)
-                },
-                onContentHeightChanged = onContentHeightChanged)
+                onSelect = viewModel::handleMenuSelect)
+        }
+        return
+    }
+    if (uiState.sheetMode == OverlaySheetMode.QUESTION_BANK) {
+        if (compactLayout == null) return
+        AnswerBubbleTheme(enabled = true) {
+            OverlayQuestionMatches(viewModel.questionBrowser, compactLayout,
+                uiState.settings.floatingWindow.answerTextSizeSp, onContentHeightChanged)
         }
         return
     }
@@ -69,6 +96,7 @@ internal fun OverlayPanel(
             Box(Modifier.fillMaxSize()) {
                 ResultOverlaySheet(
                     uiState = uiState,
+                    onToggleSize = viewModel::toggleCardSize,
                     onRegenerate = viewModel::regenerateCurrentResult,
                     onDraftChange = viewModel::updateFollowUpDraft,
                     onComposerVisibleChange = viewModel::setComposerVisible,
@@ -90,6 +118,7 @@ internal fun OverlayPanel(
                             OverlaySheetMode.CROP -> "框选题目"
                             OverlaySheetMode.RESULT -> if (uiState.working) "正在解题…" else "答案"
                             OverlaySheetMode.HISTORY -> "搜题历史"
+                            OverlaySheetMode.QUESTION_BANK -> "题库搜索"
                         },
                         modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis
@@ -178,7 +207,7 @@ internal fun OverlayPanel(
                             onToggleProcessingRoute = viewModel::toggleProcessingRoute,
                             providerModelsApi = viewModel.providerModelsApi
                         )
-                        OverlaySheetMode.RESULT -> Unit
+                        OverlaySheetMode.RESULT, OverlaySheetMode.QUESTION_BANK -> Unit
                         OverlaySheetMode.HISTORY -> OverlayHistorySheet(
                             uiState = uiState,
                             onOpenResult = viewModel::openHistoryResult,

@@ -33,7 +33,7 @@ internal fun OverlayHistorySheet(
                     val busy = result.id in uiState.busyHistoryIds
                     Card(modifier = Modifier.fillMaxWidth().clickable(enabled = !busy) { onOpenResult(result.id) }) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(result.extractedText.ifBlank { result.answer }.ifBlank { "截图题目" },
+                            Text(result.questionText.ifBlank { result.answer }.ifBlank { "截图题目" },
                                 maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.titleSmall)
                             Text(

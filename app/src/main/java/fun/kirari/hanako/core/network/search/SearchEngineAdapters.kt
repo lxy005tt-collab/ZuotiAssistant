@@ -52,7 +52,7 @@ internal class TavilySearchAdapter(
                 .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
                 .build()
 
-            clientProvider.clientWithTimeout(request.trustAllHttps, SEARCH_TIMEOUT_MILLIS)
+            clientProvider.clientWithTimeout(false, SEARCH_TIMEOUT_MILLIS)
                 .newCall(httpRequest).execute().use { response ->
                     if (!response.isSuccessful) {
                         val msg = errorCodeToMessage(response.code)
@@ -114,7 +114,7 @@ internal class BraveSearchAdapter(
                 .get()
                 .build()
 
-            clientProvider.clientWithTimeout(request.trustAllHttps, SEARCH_TIMEOUT_MILLIS)
+            clientProvider.clientWithTimeout(false, SEARCH_TIMEOUT_MILLIS)
                 .newCall(httpRequest).execute().use { response ->
                     if (!response.isSuccessful) {
                         val msg = errorCodeToMessage(response.code)
@@ -175,7 +175,7 @@ internal class SerperSearchAdapter(
                 .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
                 .build()
 
-            clientProvider.clientWithTimeout(request.trustAllHttps, SEARCH_TIMEOUT_MILLIS)
+            clientProvider.clientWithTimeout(false, SEARCH_TIMEOUT_MILLIS)
                 .newCall(httpRequest).execute().use { response ->
                     if (!response.isSuccessful) {
                         val msg = errorCodeToMessage(response.code)

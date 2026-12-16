@@ -13,26 +13,23 @@ internal class ProviderModelsApi(
 
     suspend fun getCatalog(
         provider: ModelProviderConfig,
-        trustAllHttpsCertificates: Boolean = false
     ): ProviderCatalog = coreApi.getCatalog(
         provider = providerResolver.resolve(provider),
-        trustAllHttpsCertificates = trustAllHttpsCertificates
+        allowUserCertificates = provider.allowTestCertificate
     )
 
     suspend fun listModels(
         provider: ModelProviderConfig,
-        trustAllHttpsCertificates: Boolean = false
     ): List<RemoteModelOption> = coreApi.listModels(
         provider = providerResolver.resolve(provider),
-        trustAllHttpsCertificates = trustAllHttpsCertificates
+        allowUserCertificates = provider.allowTestCertificate
     )
 
     suspend fun testConnection(
         provider: ModelProviderConfig,
-        trustAllHttpsCertificates: Boolean = false
     ): ConnectionTestResult = coreApi.testConnection(
         provider = providerResolver.resolve(provider),
-        trustAllHttpsCertificates = trustAllHttpsCertificates
+        allowUserCertificates = provider.allowTestCertificate
     )
 
 }

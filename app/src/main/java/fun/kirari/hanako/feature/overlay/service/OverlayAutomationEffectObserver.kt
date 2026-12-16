@@ -54,13 +54,18 @@ internal class OverlayAutomationEffectObserver(
                                 }
                             }
                             viewModel.presentAutomationEffect(claimed)
-                            if (settings.automation.completionNotificationEnabled) {
-                                onNotifyAutomationCompleted(
-                                    action.text.takeIf { action.type == AutomationActionType.SET_CLIPBOARD }
-                                )
-                            }
                             withContext(NonCancellable) {
                                 solveOperations.completeAutomationAction(claimed.id)
+                            }
+                            if (settings.automation.completionNotificationEnabled) {
+                                try {
+                                    onNotifyAutomationCompleted(
+                                        action.text.takeIf { action.type == AutomationActionType.SET_CLIPBOARD }
+                                    )
+                                } catch (error: RuntimeException) {
+                                    // A revoked permission must never turn a completed action into a retry.
+                                    AppDebugLogStore.e(tag, "completion notification unavailable", error)
+                                }
                             }
                             AppDebugLogStore.i(tag, "effect completed resultId=${claimed.id} type=${action.type}")
                         } catch (error: CancellationException) {

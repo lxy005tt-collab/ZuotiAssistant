@@ -32,6 +32,12 @@ internal fun ProcessingRoute.displayName(): String = when (this) {
     ProcessingRoute.MULTIMODAL_DIRECT -> "多模态"
 }
 
+internal val ProcessingResult.hasQuestionTextBlock: Boolean
+    get() = typedQuestion != null || route == ProcessingRoute.OCR_THEN_LLM
+
+internal val ProcessingResult.inputLabel: String
+    get() = if (typedQuestion != null) "文字" else route.displayName()
+
 internal fun formatHistoryDetailHeader(result: ProcessingResult): String {
     val providerOrModel = result.modelSummary
         .substringAfter('（', missingDelimiterValue = "")
@@ -40,7 +46,7 @@ internal fun formatHistoryDetailHeader(result: ProcessingResult): String {
 
     return buildList {
         add(result.assistantName)
-        add(result.route.displayName())
+        add(result.inputLabel)
         providerOrModel.takeIf { it.isNotBlank() }?.let(::add)
     }.joinToString(" · ")
 }

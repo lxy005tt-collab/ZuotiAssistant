@@ -43,7 +43,7 @@ internal class WorkflowContainer(
             if (!models.webSearchSettings.enabled || searchOrchestrator == null) emptyList()
             else listOf(WebSearchAgentTool(searchOrchestrator) {
                 SearchContext(query = "", settings = models.webSearchSettings,
-                    trustAllHttps = models.trustAllHttpsCertificates, isAutomation = false)
+                    trustAllHttps = false, isAutomation = false)
             })
         }
     )
@@ -63,7 +63,12 @@ internal class WorkflowContainer(
         workflowFactory = workflowFactory,
         conversationWorkflow = conversationWorkflow,
         titleSummaryService = titleSummaryService,
-        scope = scope
+        scope = scope,
+        deleteScreenshots = { paths ->
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                `fun`.kirari.hanako.core.model.deleteHistoryScreenshots(appContext.filesDir, paths)
+            }
+        }
     )
     private val interruptedTaskReconciliation = scope.launch {
         taskManager.reconcileInterruptedTasks()

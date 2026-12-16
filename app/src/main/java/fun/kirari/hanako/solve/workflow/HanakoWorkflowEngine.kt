@@ -10,7 +10,8 @@ internal interface HanakoWorkflowEngine {
     suspend fun prepareBaseResult(
         models: ProcessingPipeline.ResolvedModels,
         bitmaps: List<Bitmap>,
-        detail: String = "请求已开始"
+        detail: String = "请求已开始",
+        typedQuestion: String? = null
     ): Pair<ProcessingResult, CapturedImages>
 
     fun prepareRegenerationBaseResult(
@@ -23,6 +24,7 @@ internal interface HanakoWorkflowEngine {
     suspend fun runAnswerWorkflow(
         models: ProcessingPipeline.ResolvedModels,
         capturedImages: CapturedImages,
+        typedQuestion: String?,
         onOcrDelta: suspend (String) -> Unit,
         onAnswerDelta: suspend (String) -> Unit,
         onProgressEvent: suspend (ProcessingEvent) -> Unit

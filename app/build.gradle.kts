@@ -50,8 +50,8 @@ android {
         applicationId = "fun.kirari.hanako"
         minSdk = 24
         targetSdk = 35
-        versionCode = 24
-        versionName = "1.0.4"
+        versionCode = 25
+        versionName = "1.0.5"
         manifestPlaceholders["appLabel"] = "@string/app_name"
 
         buildConfigField("boolean", "SHOW_DEBUG_LOGS", showDebugLogs.toString())

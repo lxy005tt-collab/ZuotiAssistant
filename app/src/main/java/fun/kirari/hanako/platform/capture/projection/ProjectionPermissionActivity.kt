@@ -32,21 +32,23 @@ class ProjectionPermissionActivity : ComponentActivity() {
             val projectionManager = remember {
                 getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             }
-            var launched by remember { mutableStateOf(false) }
+            var launched by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
             val launcher = rememberLauncherForActivityResult(StartActivityForResult()) { result ->
                 if (result.resultCode == Activity.RESULT_OK && result.data != null) {
-                    ContextCompat.startForegroundService(
-                        this,
-                        Intent(this, MediaProjectionForegroundService::class.java).apply {
-                            action = MediaProjectionForegroundService.ACTION_START_SESSION
-                            putExtra(MediaProjectionForegroundService.EXTRA_RESULT_CODE, result.resultCode)
-                            putExtra(MediaProjectionForegroundService.EXTRA_RESULT_DATA, result.data)
-                        }
-                    )
-                    startService(CaptureLaunchContract.overlayServiceIntent(this, launchMode))
-                    setResult(Activity.RESULT_OK)
+                    val service = Intent(this, MediaProjectionForegroundService::class.java).apply {
+                        action = MediaProjectionForegroundService.ACTION_START_SESSION
+                        putExtra(MediaProjectionForegroundService.EXTRA_RESULT_CODE, result.resultCode)
+                        putExtra(MediaProjectionForegroundService.EXTRA_RESULT_DATA, result.data)
+                        putExtra(CaptureLaunchContract.EXTRA_LAUNCH_MODE, launchMode.name)
+                    }
+                    try {
+                        ContextCompat.startForegroundService(this, service)
+                        setResult(Activity.RESULT_OK)
+                    } catch (error: RuntimeException) {
+                        android.widget.Toast.makeText(this, "无法启动屏幕捕捉，请重新授权", android.widget.Toast.LENGTH_LONG).show()
+                        setResult(Activity.RESULT_CANCELED)
+                    }
                 } else {
-                    stopService(Intent(this, MediaProjectionForegroundService::class.java))
                     setResult(Activity.RESULT_CANCELED)
                 }
                 finish()
@@ -55,10 +57,6 @@ class ProjectionPermissionActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 if (!launched) {
                     launched = true
-                    ContextCompat.startForegroundService(
-                        this@ProjectionPermissionActivity,
-                        Intent(this@ProjectionPermissionActivity, MediaProjectionForegroundService::class.java)
-                    )
                     launcher.launch(projectionManager.createScreenCaptureIntent())
                 }
             }

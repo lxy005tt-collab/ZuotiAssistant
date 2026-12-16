@@ -6,7 +6,6 @@ import `fun`.kirari.hanako.solve.workflow.tools.ToolContext
 import `fun`.kirari.hanako.solve.model.AutomationResult
 import `fun`.kirari.hanako.solve.workflow.buildAutomationResultFromModelOutput
 import `fun`.kirari.hanako.core.model.AutomationActionRecord
-import `fun`.kirari.hanako.core.data.ModelProviderConfig
 import `fun`.kirari.hanako.core.model.ProcessingEvent
 import `fun`.kirari.hanako.core.model.ProcessingRoute
 import `fun`.kirari.hanako.core.debug.AppDebugLogStore
@@ -59,6 +58,7 @@ internal class AutomationAgentNode(
         } else {
             emptyList()
         }
+        val session = ModelSession(ModelTarget(provider, model), models.answerBackup())
         val runtime = AutomationAgentRuntime(unifiedClient)
         automationTrace(
             traceTag,
@@ -66,13 +66,11 @@ internal class AutomationAgentNode(
                 "ocr=${input.ocrOutput != null} imageCount=${input.capturedImages.bitmaps.size}"
         )
         val output = runtime.run(
-            provider = provider,
-            model = model,
+            session = session,
             assistantPrompt = assistantPrompt,
             basePrompt = basePrompt,
             imagesBase64 = imagesBase64,
             firstDeltaTimeoutMillis = models.firstDeltaTimeoutMillis,
-            trustAllHttpsCertificates = models.trustAllHttpsCertificates,
             tools = toolsProvider(input),
             toolContext = ToolContext(workflowId = ctx.workflowId, nodeId = id),
             onThoughtDelta = onThoughtDelta,
@@ -85,7 +83,7 @@ internal class AutomationAgentNode(
             "automation complete thoughtLength=${output.automationResult.thought.length} action=${output.automationResult.action?.type}"
         )
         return NodeResult(
-            output = output,
+            output = output.copy(backupSummary = session.backupSummary),
             checkpointSummary = "automation action ${output.automationResult.action?.type ?: "none"}"
         )
     }
@@ -97,13 +95,11 @@ private class AutomationAgentRuntime(
     private val traceTag = "HanakoAutomationTrace"
 
     suspend fun run(
-        provider: ModelProviderConfig,
-        model: String,
+        session: ModelSession,
         assistantPrompt: String,
         basePrompt: String,
         imagesBase64: List<String>,
         firstDeltaTimeoutMillis: Long,
-        trustAllHttpsCertificates: Boolean,
         tools: List<AgentTool>,
         toolContext: ToolContext,
         onThoughtDelta: suspend (String) -> Unit,
@@ -123,19 +119,17 @@ private class AutomationAgentRuntime(
         messages += userMessage(basePrompt, imagesBase64)
         automationTrace(
             traceTag,
-            "runtime start provider=${provider.kind} model=$model imageCount=${imagesBase64.size} " +
+            "runtime start provider=${session.active.remote.kind} model=${session.active.model} imageCount=${imagesBase64.size} " +
                 "tools=${tools.joinToString { it.name }} promptLen=${basePrompt.length}"
         )
 
         var latestSearchOutcome: SearchOutcome? = null
         repeat(4) { index ->
             val pass = collectToolLoopStream(
-                provider = provider,
-                model = model,
+                session = session,
                 messages = messages,
                 tools = tools,
                 firstDeltaTimeoutMillis = firstDeltaTimeoutMillis,
-                trustAllHttpsCertificates = trustAllHttpsCertificates,
                 onThoughtDelta = onThoughtDelta
             )
             logPass("tool_loop_${index + 1}", pass.text, pass.toolCalls)
@@ -192,13 +186,11 @@ private class AutomationAgentRuntime(
         }
 
         val fallback = collectSingleToolPass(
-            provider = provider,
-            model = model,
+            session = session,
             systemPrompt = automationSystemPrompt(assistantPrompt),
             userPrompt = buildEnhancedUserPrompt(basePrompt, latestSearchOutcome),
             imagesBase64 = imagesBase64,
             firstDeltaTimeoutMillis = firstDeltaTimeoutMillis,
-            trustAllHttpsCertificates = trustAllHttpsCertificates,
             onThoughtDelta = onThoughtDelta
         )
         automationTrace(
@@ -213,27 +205,26 @@ private class AutomationAgentRuntime(
     }
 
     private suspend fun collectSingleToolPass(
-        provider: ModelProviderConfig,
-        model: String,
+        session: ModelSession,
         systemPrompt: String,
         userPrompt: String,
         imagesBase64: List<String>,
         firstDeltaTimeoutMillis: Long,
-        trustAllHttpsCertificates: Boolean,
         onThoughtDelta: suspend (String) -> Unit
     ): StreamResult {
         val text = StringBuilder()
         var toolCall: LlmEvent.ToolCall? = null
-        unifiedClient.stream(
-            provider = provider,
-            model = model,
-            systemPrompt = systemPrompt,
-            userPrompt = userPrompt,
-            imagesBase64 = imagesBase64,
-            tools = ToolRegistry.AUTOMATION_TOOLS,
-            firstDeltaTimeoutMillis = firstDeltaTimeoutMillis,
-            trustAllHttpsCertificates = trustAllHttpsCertificates
-        ).collect { event ->
+        session.stream { target ->
+            unifiedClient.stream(
+                provider = target.remote,
+                model = target.model,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                imagesBase64 = imagesBase64,
+                tools = ToolRegistry.AUTOMATION_TOOLS,
+                firstDeltaTimeoutMillis = firstDeltaTimeoutMillis,
+            )
+        }.collect { event ->
             when (event) {
                 is LlmEvent.TextDelta -> {
                     text.append(event.text)
@@ -251,24 +242,23 @@ private class AutomationAgentRuntime(
     }
 
     private suspend fun collectToolLoopStream(
-        provider: ModelProviderConfig,
-        model: String,
+        session: ModelSession,
         messages: List<ChatMessage>,
         tools: List<AgentTool>,
         firstDeltaTimeoutMillis: Long,
-        trustAllHttpsCertificates: Boolean,
         onThoughtDelta: suspend (String) -> Unit
     ): ToolLoopResult {
         val text = StringBuilder()
         val toolCalls = mutableListOf<LlmEvent.ToolCall>()
-        unifiedClient.streamMessages(
-            provider = provider,
-            model = model,
-            messages = messages,
-            tools = tools.map { it.definition },
-            firstDeltaTimeoutMillis = firstDeltaTimeoutMillis,
-            trustAllHttpsCertificates = trustAllHttpsCertificates
-        ).collect { event ->
+        session.stream { target ->
+            unifiedClient.streamMessages(
+                provider = target.remote,
+                model = target.model,
+                messages = messages,
+                tools = tools.map { it.definition },
+                firstDeltaTimeoutMillis = firstDeltaTimeoutMillis,
+            )
+        }.collect { event ->
             when (event) {
                 is LlmEvent.TextDelta -> {
                     text.append(event.text)

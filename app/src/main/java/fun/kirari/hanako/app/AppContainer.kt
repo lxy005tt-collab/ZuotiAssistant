@@ -1,6 +1,7 @@
 package `fun`.kirari.hanako.app
 
 import android.content.Context
+import `fun`.kirari.hanako.feature.bank.QuestionBankRepository
 import `fun`.kirari.hanako.core.data.SettingsRepository
 import `fun`.kirari.hanako.core.data.SettingsStore
 import `fun`.kirari.hanako.platform.capture.ocr.LocalOcrManager
@@ -14,6 +15,7 @@ import `fun`.kirari.hanako.core.network.update.AppUpdateApi
 import `fun`.kirari.hanako.solve.runtime.WorkflowContainer
 
 internal class AppContainer(appContext: Context) {
+    val questionBank = QuestionBankRepository(appContext)
     val networkClientProvider = NetworkClientProvider()
     val settingsStore = SettingsStore(appContext)
     val providerModelsApi = ProviderModelsApi(clientProvider = networkClientProvider)

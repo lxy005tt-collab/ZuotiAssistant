@@ -8,7 +8,8 @@ data class FloatingWindowSettings(
     val backgroundOpacityPercent: Int = 94,
     val answerTextSizeSp: Int = 16,
     val typewriterEnabled: Boolean = true,
-    val closeOnOutsideTap: Boolean = true
+    val closeOnOutsideTap: Boolean = true,
+    val hiddenTools: Set<String> = emptySet()
 ) {
     val sizeScale: Float get() = sizePercent.coerceIn(60, 100) / 100f
     val backgroundOpacity: Float get() = backgroundOpacityPercent.coerceIn(60, 100) / 100f

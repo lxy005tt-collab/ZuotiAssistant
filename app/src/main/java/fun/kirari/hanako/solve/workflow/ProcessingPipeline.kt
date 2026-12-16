@@ -9,6 +9,9 @@ import `fun`.kirari.hanako.core.model.ProcessingRoute
 import `fun`.kirari.hanako.core.data.WebSearchSettings
 import `fun`.kirari.hanako.core.data.resolveModelName
 import `fun`.kirari.hanako.core.data.resolveModelProvider
+import `fun`.kirari.hanako.core.data.backupFor
+import `fun`.kirari.hanako.core.data.isLocalOcrSelection
+import `fun`.kirari.llm.core.ReasoningEffort
 
 internal class ProcessingPipeline {
     data class ResolvedModels(
@@ -22,9 +25,24 @@ internal class ProcessingPipeline {
         val firstDeltaTimeoutMillis: Long,
         val route: ProcessingRoute,
         val usingLocalOcr: Boolean,
-        val trustAllHttpsCertificates: Boolean,
-        val webSearchSettings: WebSearchSettings
-    )
+        val webSearchSettings: WebSearchSettings,
+        val backups: Map<ModelPurpose, ModelTarget> = emptyMap()
+    ) {
+        fun forTextQuestion(): ResolvedModels {
+            val textReady = textProvider != null && textModel.isNotBlank()
+            val visionReady = visionProvider != null && visionModel.isNotBlank()
+            return when {
+                route == ProcessingRoute.MULTIMODAL_DIRECT && visionReady -> this
+                textReady -> copy(route = ProcessingRoute.OCR_THEN_LLM)
+                visionReady -> copy(route = ProcessingRoute.MULTIMODAL_DIRECT)
+                else -> error("请先配置文本或多模态模型")
+            }
+        }
+
+        fun answerBackup(forRoute: ProcessingRoute = route): ModelTarget? = backups[
+            if (forRoute == ProcessingRoute.OCR_THEN_LLM) ModelPurpose.TEXT else ModelPurpose.VISION
+        ]
+    }
 
     fun resolveModels(settings: AppSettings): ResolvedModels {
         val assistant = settings.assistants.firstOrNull { it.id == settings.selectedAssistantId }
@@ -40,8 +58,18 @@ internal class ProcessingPipeline {
             firstDeltaTimeoutMillis = settings.automation.autoModeTimeoutSeconds.coerceAtLeast(1) * 1000L,
             route = settings.processingRoute,
             usingLocalOcr = settings.ocrModelSelection.providerId == LOCAL_OCR_PROVIDER_ID,
-            trustAllHttpsCertificates = settings.trustAllHttpsCertificates,
-            webSearchSettings = settings.webSearch
+            webSearchSettings = settings.webSearch,
+            backups = ModelPurpose.entries.mapNotNull { purpose ->
+                val selection = settings.backupFor(purpose) ?: return@mapNotNull null
+                if (selection.isLocalOcrSelection()) {
+                    purpose to ModelTarget(null, settings.localOcr.displayName)
+                } else {
+                    val provider = settings.providers.firstOrNull { it.id == selection.providerId && it.enabled }
+                        ?: return@mapNotNull null
+                    val effort = if (purpose == ModelPurpose.OCR) ReasoningEffort.AUTO else settings.reasoningEffort
+                    purpose to ModelTarget(provider.copy(reasoningEffort = effort), selection.model)
+                }
+            }.toMap()
         )
     }
 

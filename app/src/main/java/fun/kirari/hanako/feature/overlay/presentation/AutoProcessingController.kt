@@ -14,7 +14,7 @@ import `fun`.kirari.hanako.feature.overlay.state.BubbleStateMachine
 import `fun`.kirari.hanako.platform.capture.ScreenCaptureManager
 import `fun`.kirari.hanako.core.model.AutomationActionType
 import `fun`.kirari.hanako.core.model.ProcessingResult
-import `fun`.kirari.hanako.core.model.loadHistoryBitmaps
+import `fun`.kirari.hanako.core.model.loadFirstHistoryBitmap
 import `fun`.kirari.hanako.core.debug.AppDebugLogStore
 import `fun`.kirari.hanako.solve.application.SolveOperations
 import `fun`.kirari.hanako.solve.application.SolveTaskHandle
@@ -220,9 +220,9 @@ internal class AutoProcessingController(
         activeWorkflowBitmap = null
     }
 
-    fun presentAutomationEffect(result: ProcessingResult) {
+    suspend fun presentAutomationEffect(result: ProcessingResult) {
         val action = result.automationAction ?: return
-        val firstBitmap = result.loadHistoryBitmaps().firstOrNull() ?: uiState.value.selectedBitmap
+        val firstBitmap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { result.loadFirstHistoryBitmap() } ?: uiState.value.selectedBitmap
         automationTrace(
             "applyAutomationAction type=${action.type} text=${action.text} thought=${result.automationThought} resultId=${result.id}"
         )

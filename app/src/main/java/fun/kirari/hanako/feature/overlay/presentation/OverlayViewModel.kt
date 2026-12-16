@@ -10,6 +10,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import `fun`.kirari.hanako.feature.overlay.service.OverlayService
+import `fun`.kirari.hanako.feature.bank.QuestionBankRepository
+import `fun`.kirari.hanako.feature.bank.QuestionBrowserState
 import `fun`.kirari.hanako.platform.capture.ScreenCaptureManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -17,6 +19,7 @@ import androidx.lifecycle.viewModelScope
 import `fun`.kirari.hanako.feature.overlay.state.BubbleMenuItem
 import `fun`.kirari.hanako.feature.overlay.state.BubbleState
 import `fun`.kirari.hanako.feature.overlay.state.BubbleStateMachine
+import `fun`.kirari.hanako.feature.overlay.window.BubbleMenuRegistry
 import `fun`.kirari.hanako.core.data.ModelPurpose
 import `fun`.kirari.hanako.core.data.ModelSelection
 import `fun`.kirari.hanako.core.data.SettingsRepository
@@ -34,11 +37,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.map
 import `fun`.kirari.hanako.core.model.loadHistoryBitmaps
+import `fun`.kirari.hanako.core.model.loadFirstHistoryBitmap
 import `fun`.kirari.hanako.core.model.saveToHistoryFile
 import `fun`.kirari.hanako.feature.overlay.state.SheetAnimationDurationMs
 import `fun`.kirari.hanako.feature.overlay.state.ScreenshotRetry
 
 internal class OverlayViewModel(
+    questionBank: QuestionBankRepository,
     private val appContext: Context,
     private val repository: SettingsRepository,
     private val solveOperations: SolveOperations,
@@ -46,6 +51,7 @@ internal class OverlayViewModel(
     private val mainActivityIntent: (Context) -> Intent
 ) : ViewModel() {
     private val tag = "HanakoOverlayVM"
+    val questionBrowser = QuestionBrowserState(questionBank)
     
     // 新的状态机
     val bubbleStateMachine = BubbleStateMachine()
@@ -71,6 +77,11 @@ internal class OverlayViewModel(
         uiState = _uiState,
         solveOperations = solveOperations,
         bubbleStateMachine = bubbleStateMachine,
+        discardScreenshots = { paths ->
+            withContext(Dispatchers.IO) {
+                `fun`.kirari.hanako.core.model.deleteHistoryScreenshots(appContext.filesDir, paths.toSet())
+            }
+        },
         saveScreenshots = { historyId, bitmaps ->
             withContext(Dispatchers.IO) {
                 val turnId = java.util.UUID.randomUUID().toString()
@@ -107,18 +118,32 @@ internal class OverlayViewModel(
             appContext.stopService(Intent(appContext, OverlayService::class.java))
         },
         openAnswer = ::showCurrentAnswer,
+        openBank = ::showQuestionBank,
         newConversation = ::startNewConversation
     )
 
     init {
         viewModelScope.launch {
             repository.settings.collect { settings ->
-                _uiState.update { it.copy(settings = settings) }
+                _uiState.update { state ->
+                    val window = settings.floatingWindow
+                    val close = state.sheetVisible && when {
+                        state.settingsMenuVisible -> !BubbleMenuRegistry.hasVisibleTools(window)
+                        state.sheetMode == OverlaySheetMode.QUESTION_BANK -> !BubbleMenuRegistry.showSearchField(window)
+                        else -> false
+                    }
+                    if (close) state.copy(settings = settings, sheetVisible = false, settingsMenuVisible = false)
+                    else state.copy(settings = settings)
+                }
             }
         }
         viewModelScope.launch {
             solveOperations.observeHistory(repository.settings.map { it.history }).collect { history ->
+                val state = _uiState.value
+                val id = state.result?.id
+                val deleted = id != null && state.history.any { it.id == id } && history.results.none { it.id == id }
                 _uiState.update { it.copy(history = history.results, busyHistoryIds = history.activeTasks.keys) }
+                if (deleted) answerController.discardDeletedConversation()
             }
         }
         
@@ -168,13 +193,30 @@ internal class OverlayViewModel(
     }
 
     fun toggleFloatingSettings() {
-        _uiState.update { it.copy(settingsMenuVisible = !it.settingsMenuVisible, sheetVisible = !it.settingsMenuVisible, composerVisible = false) }
+        _uiState.update {
+            val show = !it.settingsMenuVisible && BubbleMenuRegistry.hasVisibleTools(it.settings.floatingWindow)
+            it.copy(settingsMenuVisible = show, sheetVisible = show, composerVisible = false)
+        }
     }
 
     fun showCurrentAnswer() {
         _uiState.update {
             it.copy(sheetVisible = true, settingsMenuVisible = false,
                 sheetMode = OverlaySheetMode.RESULT, composerVisible = true)
+        }
+    }
+
+    fun showQuestionBank() {
+        val current = _uiState.value
+        if (current.capturing || !BubbleMenuRegistry.showSearchField(current.settings.floatingWindow)) return
+        if (current.settingsMenuVisible || current.sheetMode != OverlaySheetMode.QUESTION_BANK) {
+            questionBrowser.reset()
+        } else {
+            questionBrowser.backToList()
+        }
+        _uiState.update {
+            it.copy(sheetVisible = true, settingsMenuVisible = false, composerVisible = false,
+                sheetMode = OverlaySheetMode.QUESTION_BANK)
         }
     }
 
@@ -296,16 +338,23 @@ internal class OverlayViewModel(
         }
         val result = state.result
         if (result == null) {
-            state.selectedBitmap?.let(answerController::process) ?: captureAndSolveFullScreen()
+            when {
+                state.followUpDraft.isNotBlank() -> answerController.sendFollowUp()
+                state.selectedBitmap != null -> answerController.process(state.selectedBitmap)
+                else -> showCurrentAnswer()
+            }
         } else if (result.followUpTurns.isNotEmpty()) {
             answerController.sendFollowUp(retry = true)
         } else if (result.automationAction != null) {
             // Retrying an old conversation must not silently erase its follow-ups.
-            val bitmaps = result.loadHistoryBitmaps()
-            if (bitmaps.isEmpty()) {
-                _uiState.update { it.copy(error = "找不到原始截图，无法重试") }
-            } else {
-                answerController.process(bitmaps)
+            viewModelScope.launch {
+                val bitmaps = withContext(Dispatchers.IO) { result.loadHistoryBitmaps() }
+                if (_uiState.value.result?.id != result.id) return@launch
+                if (bitmaps.isEmpty()) {
+                    _uiState.update { it.copy(error = "找不到原始截图，无法重试") }
+                } else {
+                    answerController.process(bitmaps)
+                }
             }
         } else {
             answerController.regenerateCurrentResult()
@@ -346,13 +395,19 @@ internal class OverlayViewModel(
                 followUpDraft = "", sendingFollowUp = false, error = null)
         }
         viewModelScope.launch {
-            val bitmap = withContext(Dispatchers.IO) { result.loadHistoryBitmaps().firstOrNull() }
+            val bitmap = withContext(Dispatchers.IO) { result.loadFirstHistoryBitmap() }
             _uiState.update { if (it.result?.id == id) it.copy(selectedBitmap = bitmap) else it }
         }
     }
 
     fun handlePanelBack() {
-        if (_uiState.value.sheetMode == OverlaySheetMode.HISTORY) leaveHistory() else closeSheet()
+        val state = _uiState.value
+        when {
+            state.settingsMenuVisible -> closeSheet()
+            state.sheetMode == OverlaySheetMode.QUESTION_BANK && questionBrowser.back() -> Unit
+            state.sheetMode == OverlaySheetMode.HISTORY -> leaveHistory()
+            else -> closeSheet()
+        }
     }
 
     fun closeSheet() {
@@ -367,7 +422,7 @@ internal class OverlayViewModel(
         interactionController.consumePendingVibrationLetters()
     }
 
-    fun presentAutomationEffect(result: `fun`.kirari.hanako.core.model.ProcessingResult) {
+    suspend fun presentAutomationEffect(result: `fun`.kirari.hanako.core.model.ProcessingResult) {
         autoProcessingController.presentAutomationEffect(result)
     }
 
@@ -507,6 +562,7 @@ internal class OverlayViewModel(
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     return OverlayViewModel(
+                        questionBank = dependencies.questionBank,
                         appContext = appContext,
                         repository = dependencies.settingsRepository,
                         solveOperations = dependencies.solveOperations,

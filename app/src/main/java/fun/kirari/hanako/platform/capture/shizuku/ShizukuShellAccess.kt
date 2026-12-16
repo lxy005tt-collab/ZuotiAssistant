@@ -20,13 +20,18 @@ internal object ShizukuShellScreencap : BinaryScreencap {
         Log.i(LOG_TAG, "screencap request started")
         return runCatching {
             val service = ShizukuUserServiceClient.acquire()
-            service.exec(arrayOf("sh", "-c", "screencap -p"))
-                .also { png ->
-                    Log.i(
-                        LOG_TAG,
-                        "screencap request completed bytes=${png.size} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}"
-                    )
+            val descriptor = service.capture()
+            withTimeout(17_000L) {
+                suspendCancellableCoroutine<ByteArray> { continuation ->
+                    val input = android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor)
+                    continuation.invokeOnCancellation { runCatching { input.close() } }
+                    Thread({
+                        continuation.resumeWith(runCatching { input.use(::readCaptureBytes) })
+                    }, "hanako-read-capture").start()
                 }
+            }.also { png ->
+                Log.i(LOG_TAG, "screencap request completed bytes=${png.size} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
+            }
         }.getOrElse { error ->
             if (error is RemoteException) {
                 ShizukuUserServiceClient.invalidate()
@@ -48,7 +53,7 @@ internal object ShizukuUserServiceClient {
         ComponentName(BuildConfig.APPLICATION_ID, ShizukuShellService::class.java.name)
     )
         .processNameSuffix("capture")
-        .tag("hanako-shizuku-shell")
+        .tag("hanako-shizuku-capture-pipe")
         .version(2)
         .daemon(false)
         .debuggable(false)

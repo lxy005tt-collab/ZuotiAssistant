@@ -51,7 +51,6 @@ data class ModelPickerEntry(
 @Composable
 internal fun rememberModelPickerState(
     provider: ModelProviderConfig,
-    trustAllHttpsCertificates: Boolean = false,
     api: ProviderModelsApi = ProviderModelsApi()
 ): ModelPickerState {
     val sessionFavoriteOrder = remember(provider.id) { provider.favoriteModels.normalizedModelNames() }
@@ -61,10 +60,10 @@ internal fun rememberModelPickerState(
     val locallyRemovedFavorites = remember(provider.id) { mutableStateListOf<String>() }
     var requestCancelled by remember(provider.id) { mutableStateOf(false) }
 
-    val catalog by produceState<ProviderCatalog?>(initialValue = null, provider.id, requestCancelled, trustAllHttpsCertificates) {
+    val catalog by produceState<ProviderCatalog?>(initialValue = null, provider, requestCancelled) {
         if (!requestCancelled) {
             try {
-                value = api.getCatalog(provider, trustAllHttpsCertificates)
+                value = api.getCatalog(provider)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -147,12 +146,10 @@ internal fun ModelPickerDialog(
     onPick: (String, Boolean) -> Unit,
     onToggleFavorite: (String, Boolean) -> Unit,
     onCustomModelRequest: (String) -> Unit,
-    trustAllHttpsCertificates: Boolean = false,
     api: ProviderModelsApi = ProviderModelsApi()
 ) {
     val pickerState = rememberModelPickerState(
         provider = provider,
-        trustAllHttpsCertificates = trustAllHttpsCertificates,
         api = api
     )
     var query by remember { mutableStateOf("") }

@@ -27,3 +27,5 @@ keystore.properties
 # 开发计划文档仅供本地协作，不需要同步
 docs/*.md
 /tools/__pycache__/
+/.marscode/deviceInfo.json
+/*题库*.txt

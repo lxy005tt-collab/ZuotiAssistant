@@ -1,11 +1,9 @@
 package `fun`.kirari.hanako.feature.settings.presentation
 
-import `fun`.kirari.hanako.core.data.AppSettings
 import `fun`.kirari.hanako.core.data.ModelProviderConfig
 import `fun`.kirari.hanako.core.network.ProviderModelsApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -21,7 +19,6 @@ data class ConnectionTestState(
 
 internal class ProviderRuntimeController(
     private val scope: CoroutineScope,
-    private val settings: StateFlow<AppSettings>,
     private val providerModelsApi: ProviderModelsApi
 ) {
     val connectionTestManager = ConnectionTestManager()
@@ -31,9 +28,8 @@ internal class ProviderRuntimeController(
         connectionTestJobs[providerId]?.cancel()
         connectionTestManager.setState(providerId, ConnectionTestState(status = ConnectionTestStatus.TESTING))
         connectionTestJobs[providerId] = scope.launch {
-            val trustAll = settings.value.trustAllHttpsCertificates
             val result = runCatching {
-                providerModelsApi.testConnection(provider, trustAll)
+                providerModelsApi.testConnection(provider)
             }
             if (!isActive) return@launch
             connectionTestManager.setState(

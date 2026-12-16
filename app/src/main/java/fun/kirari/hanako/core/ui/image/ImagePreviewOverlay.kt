@@ -78,6 +78,7 @@ fun ImagePreviewOverlay(
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val galleryAccess = rememberGalleryWriteAccess()
     val haptic = LocalHapticFeedback.current
 
     var scale by remember { mutableFloatStateOf(1f) }
@@ -208,12 +209,17 @@ fun ImagePreviewOverlay(
             ) {
                 ImagePreviewBottomSheet(
                     onSave = {
-                        val saved = saveBitmapToPictures(context, bitmap, "$fileName.png")
-                        Toast.makeText(
-                            context,
-                            if (saved) "已保存 1 张图片" else "保存失败，请检查相册权限或存储空间",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        galleryAccess {
+                            scope.launch {
+                                val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    saveToPictures(context, "$fileName.png") { output ->
+                                        bitmap.writePng(output)
+                                    }
+                                }
+                                Toast.makeText(context, saved.exceptionOrNull()?.imageFailureMessage("相册写入失败") ?: "已保存 1 张图片",
+                                    Toast.LENGTH_SHORT).show()
+                            }
+                        }
                         showSheet = false
                     },
                     onShare = {
@@ -306,7 +312,48 @@ private fun BottomSheetItem(
     }
 }
 
-internal fun saveBitmapToPictures(context: Context, bitmap: Bitmap, fileName: String): Boolean {
+@Composable
+internal fun rememberGalleryWriteAccess(): (() -> Unit) -> Unit {
+    val context = LocalContext.current
+    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val permission = android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+    val request = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pending
+        pending = null
+        if (granted) action?.invoke()
+        else Toast.makeText(context, "未授予存储权限，图片未保存", Toast.LENGTH_SHORT).show()
+    }
+    return { action ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ||
+            context.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            action()
+        } else if (pending == null) {
+            pending = action
+            request.launch(permission)
+        }
+    }
+}
+
+private class PngEncodingException : java.io.IOException()
+
+internal fun Bitmap.writePng(output: java.io.OutputStream) {
+    if (!compress(Bitmap.CompressFormat.PNG, 100, output)) throw PngEncodingException()
+}
+
+internal fun Throwable.imageFailureMessage(default: String): String = when {
+    this is SecurityException -> "未获相册写入权限"
+    generateSequence(this) { it.cause }.take(8).any {
+        (it is android.system.ErrnoException && it.errno == android.system.OsConstants.ENOSPC) ||
+            it.message?.contains("ENOSPC") == true
+    } -> "存储空间不足"
+    this is PngEncodingException -> "图片编码失败"
+    message?.startsWith("题目") == true || message?.startsWith("内容已更新") == true -> message ?: default
+    else -> default
+}
+
+internal fun saveToPictures(context: Context, fileName: String, write: (java.io.OutputStream) -> Unit): Result<Unit> {
     val resolver = context.contentResolver
     val values = ContentValues().apply {
         put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
@@ -316,20 +363,20 @@ internal fun saveBitmapToPictures(context: Context, bitmap: Bitmap, fileName: St
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
     }
-    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
-    return runCatching {
-        resolver.openOutputStream(uri)?.use { output ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
-        } ?: error("openOutputStream failed")
+    var inserted: android.net.Uri? = null
+    return try {
+        val uri = checkNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values))
+        inserted = uri
+        checkNotNull(resolver.openOutputStream(uri)).use(write)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
+            check(resolver.update(uri, values, null, null) > 0)
         }
-        true
-    }.getOrElse {
-        resolver.delete(uri, null, null)
-        false
+        Result.success(Unit)
+    } catch (error: Exception) {
+        inserted?.let { runCatching { resolver.delete(it, null, null) } }
+        Result.failure(error)
     }
 }
 

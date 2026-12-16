@@ -87,7 +87,9 @@ internal object MediaProjectionCaptureBackend : ScreenCaptureBackend {
     }
 
     override suspend fun captureLatestBitmap(context: Context): Bitmap {
-        return ProjectionSessionManager.captureLatestBitmap()
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            ProjectionSessionManager.captureLatestBitmap()
+        }
     }
 
     override fun stop(context: Context) {

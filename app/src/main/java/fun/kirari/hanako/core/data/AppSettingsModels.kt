@@ -20,8 +20,19 @@ data class ModelProviderConfig(
     val ocrModel: String = "",
     val favoriteModels: List<String> = emptyList(),
     val enabled: Boolean = true,
+    val testCertificateBaseUrl: String? = null,
     @kotlinx.serialization.Transient val reasoningEffort: ReasoningEffort = ReasoningEffort.AUTO
-)
+) {
+    val canUseTestCertificate: Boolean
+        get() = runCatching {
+            val uri = java.net.URI(baseUrl)
+            uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrEmpty() &&
+                uri.userInfo == null && uri.query == null && uri.fragment == null
+        }.getOrDefault(false)
+
+    val allowTestCertificate: Boolean
+        get() = testCertificateBaseUrl == baseUrl && canUseTestCertificate
+}
 
 @Serializable
 enum class ModelPurpose {
@@ -168,10 +179,10 @@ data class AppSettings(
     val overlayStealthEnabled: Boolean = true,
     val automation: AutomationSettings = AutomationSettings(),
     val floatingWindow: FloatingWindowSettings = FloatingWindowSettings(),
-    val trustAllHttpsCertificates: Boolean = false,
     val textModelSelection: ModelSelection = ModelSelection(),
     val visionModelSelection: ModelSelection = ModelSelection(),
     val ocrModelSelection: ModelSelection = ModelSelection(),
+    val backupModels: Map<ModelPurpose, ModelSelection> = emptyMap(),
     val localOcr: LocalOcrSettings = LocalOcrSettings(),
     val webSearch: WebSearchSettings = WebSearchSettings(),
     val lastResult: ProcessingResult? = null,
@@ -240,6 +251,15 @@ fun AppSettings.modelSelectionFor(purpose: ModelPurpose): ModelSelection = when 
 
 fun AppSettings.availableProviders(): List<ModelProviderConfig> = providers
 
+fun AppSettings.backupFor(purpose: ModelPurpose): ModelSelection? {
+    val backup = backupModels[purpose]?.normalize(providers, allowLocalOcr = purpose == ModelPurpose.OCR)
+        ?: return null
+    val primary = modelSelectionFor(purpose)
+    if (backup.providerId == null || (backup.providerId == primary.providerId &&
+            (backup.isLocalOcrSelection() || backup.model == primary.model.trim()))) return null
+    return backup
+}
+
 fun AppSettings.resolveModelProvider(purpose: ModelPurpose): ModelProviderConfig? {
     val selection = modelSelectionFor(purpose)
     if (purpose == ModelPurpose.OCR && selection.isLocalOcrSelection()) return null
@@ -289,6 +309,9 @@ fun AppSettings.normalize(): AppSettings {
         textModelSelection = textModelSelection.normalize(availableProviders),
         visionModelSelection = visionModelSelection.normalize(availableProviders),
         ocrModelSelection = ocrModelSelection.normalize(availableProviders, allowLocalOcr = true),
+        backupModels = ModelPurpose.entries.mapNotNull { purpose ->
+            backupFor(purpose)?.let { purpose to it }
+        }.toMap(),
         lastResult = canonicalHistory.firstOrNull(),
         history = canonicalHistory,
         historyGroups = normalizedGroups,

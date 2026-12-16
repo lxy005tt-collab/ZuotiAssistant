@@ -3,6 +3,8 @@ package `fun`.kirari.hanako.app.navigation
 import `fun`.kirari.hanako.feature.home.ui.Screen
 
 internal const val ROUTE_HOME_SHELL = "home_shell"
+internal const val ROUTE_QUESTION_BANK = "question_bank"
+internal const val ROUTE_QUESTION_IMPORT = "question_import"
 internal const val ROUTE_HANAKO_HISTORY = "hanako_history"
 internal const val ROUTE_HANAKO_HISTORY_DETAIL = "hanako_history_detail"
 internal const val ROUTE_HANAKO_HISTORY_GROUP_DETAIL = "hanako_history_group_detail"
@@ -31,7 +33,9 @@ internal fun historyGroupDetailRoute(groupId: String): String = "$ROUTE_HANAKO_H
 
 internal fun appTitle(route: String?, currentScreen: Screen): String = when (route) {
     ROUTE_HOME_SHELL -> currentScreen.title
-        ROUTE_HANAKO_HISTORY -> "历史记录"
+    ROUTE_QUESTION_BANK -> "题库搜索"
+    ROUTE_QUESTION_IMPORT -> "导入题库"
+    ROUTE_HANAKO_HISTORY -> "历史记录"
     ROUTE_SETTINGS_PROVIDER -> "模型提供方"
     ROUTE_SETTINGS_MODEL -> "模型设置"
     ROUTE_SETTINGS_WEB_SEARCH -> "联网搜索"

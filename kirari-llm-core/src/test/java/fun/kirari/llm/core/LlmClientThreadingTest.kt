@@ -35,7 +35,7 @@ class LlmClientThreadingTest {
                 LlmClient(logger = logger).stream(StreamRequest(
                     provider = ProviderConfig(ProviderKind.OPENAI_COMPATIBLE, server.url("/v1").toString()),
                     model = "test", imagesBase64 = List(4) { "A".repeat(128 * 1024) },
-                    firstDeltaTimeoutMillis = 5000, trustAllHttpsCertificates = false
+                    firstDeltaTimeoutMillis = 5000, allowUserCertificates = false
                 )).onEach { assertEquals(uiThread, Thread.currentThread()) }.toList()
             }
             assertNotNull(payloadThread.get())

@@ -31,14 +31,19 @@ internal class HanakoWorkflowFactory(
     override suspend fun prepareBaseResult(
         models: ProcessingPipeline.ResolvedModels,
         bitmaps: List<Bitmap>,
-        detail: String
+        detail: String,
+        typedQuestion: String?
     ): Pair<ProcessingResult, CapturedImages> {
         val workflowId = java.util.UUID.randomUUID().toString()
-        val workflowContext = WorkflowContext(workflowId = workflowId)
-        val captureResult = workflowRunner.runNode(capturePersistNode, bitmaps, workflowContext)
-        val captured = captureResult.output
+        val captured = if (typedQuestion != null) {
+            require(typedQuestion.isNotBlank() && bitmaps.isEmpty())
+            CapturedImages(workflowId, emptyList(), emptyList())
+        } else {
+            workflowRunner.runNode(capturePersistNode, bitmaps, WorkflowContext(workflowId = workflowId)).output
+        }
         val baseResult = ProcessingResult(
             id = captured.historyId,
+            typedQuestion = typedQuestion,
             assistantName = models.assistant.name,
             route = models.route,
             status = ProcessingStatus.RUNNING,
@@ -78,7 +83,7 @@ internal class HanakoWorkflowFactory(
             answer = existingResult.latestAnswerText(),
             automationThought = "",
             automationAction = null,
-            events = listOf(ProcessingEvent(title = "重新生成开始", detail = "沿用原截图重新生成")),
+            events = listOf(ProcessingEvent(title = "重新生成开始", detail = "沿用原问题重新生成")),
             checkpoints = emptyList()
         )
         return baseResult to capturedImages
@@ -87,12 +92,15 @@ internal class HanakoWorkflowFactory(
     override suspend fun runAnswerWorkflow(
         models: ProcessingPipeline.ResolvedModels,
         capturedImages: CapturedImages,
+        typedQuestion: String?,
         onOcrDelta: suspend (String) -> Unit,
         onAnswerDelta: suspend (String) -> Unit,
         onProgressEvent: suspend (ProcessingEvent) -> Unit
     ): AnswerWorkflowOutput {
         val ctx = WorkflowContext(workflowId = capturedImages.historyId)
-        val ocrOutput = if (models.route == ProcessingRoute.OCR_THEN_LLM) {
+        val ocrOutput = if (typedQuestion != null) {
+            null
+        } else if (models.route == ProcessingRoute.OCR_THEN_LLM) {
             pipeline.validateOcrThenLlmModels(models)
             val result = workflowRunner.runNode(
                 OcrNode(unifiedClient = unifiedClient, localOcrManager = localOcrManager),
@@ -100,6 +108,7 @@ internal class HanakoWorkflowFactory(
                 ctx
             )
             onOcrDelta(result.output.text)
+            result.output.backupSummary?.let { onProgressEvent(ProcessingEvent("备用 OCR", it)) }
             result.output
         } else {
             pipeline.validateVisionModels(models)
@@ -120,7 +129,7 @@ internal class HanakoWorkflowFactory(
                                 SearchContext(
                                     query = "",
                                     settings = input.models.webSearchSettings,
-                                    trustAllHttps = input.models.trustAllHttpsCertificates,
+                                    trustAllHttps = false,
                                     isAutomation = false
                                 )
                             }
@@ -131,7 +140,7 @@ internal class HanakoWorkflowFactory(
         )
         val answerResult = workflowRunner.runNode(
             answerNode,
-            AnswerNodeInput(capturedImages = capturedImages, models = models, ocrOutput = ocrOutput),
+            AnswerNodeInput(capturedImages, models, ocrOutput, typedQuestion),
             ctx
         )
         return AnswerWorkflowOutput(
@@ -158,6 +167,7 @@ internal class HanakoWorkflowFactory(
                 ctx
             )
             onOcrDelta(result.output.text)
+            result.output.backupSummary?.let { onProgressEvent(ProcessingEvent("备用 OCR", it)) }
             result.output
         } else {
             pipeline.validateVisionModels(models)
@@ -176,7 +186,7 @@ internal class HanakoWorkflowFactory(
                             SearchContext(
                                 query = "",
                                 settings = input.models.webSearchSettings,
-                                trustAllHttps = input.models.trustAllHttpsCertificates,
+                                trustAllHttps = false,
                                 isAutomation = true
                             )
                         }
@@ -217,6 +227,7 @@ internal class HanakoWorkflowFactory(
         return base.copy(
             status = ProcessingStatus.SUCCESS,
             detail = "处理完成",
+            modelSummary = output.answerOutput.backupSummary ?: base.modelSummary,
             extractedText = output.ocrOutput?.text.orEmpty(),
             answer = output.answerOutput.answer,
             answerVersions = listOf(AnswerVersion(output.answerOutput.answer)),
@@ -256,6 +267,7 @@ internal class HanakoWorkflowFactory(
         val result = base.copy(
             status = ProcessingStatus.SUCCESS,
             detail = "自动处理完成",
+            modelSummary = output.automationOutput.backupSummary ?: base.modelSummary,
             extractedText = output.ocrOutput?.text.orEmpty(),
             answer = "",
             automationThought = output.automationOutput.automationResult.thought,

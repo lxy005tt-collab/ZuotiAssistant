@@ -1,8 +1,10 @@
 package `fun`.kirari.llm.core
 
-import kotlinx.coroutines.channels.awaitClose
+import java.io.IOException
+import kotlinx.coroutines.channels.ProducerScope
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -22,6 +24,33 @@ import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 
+// SSE callbacks run on OkHttp workers. Backpressure there preserves event order and
+// bounds memory. Closing with the cause lets the collector drain text before an error.
+private fun providerEvents(block: suspend ProducerScope<LlmEvent>.() -> Unit): Flow<LlmEvent> =
+    channelFlow {
+        try {
+            block()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            close(failure)
+        }
+    }
+
+private fun Json.streamObject(data: String, type: String?): JsonObject {
+    val root = parseToJsonElement(data).jsonObject
+    val event = root["type"]?.jsonPrimitive?.contentOrNull
+    val response = root["response"] as? JsonObject
+    fun failed(name: String?) = name == "error" || name == "response.failed" ||
+        name == "response.error" || name == "response.incomplete" || name?.startsWith("response.refusal.") == true
+    if (failed(type) || failed(event) || root["error"]?.let { it != JsonNull } == true ||
+        response?.get("error")?.let { it != JsonNull } == true ||
+        response?.get("status")?.jsonPrimitive?.contentOrNull in listOf("failed", "incomplete", "cancelled")) {
+        throw IOException("模型服务报告请求失败或回答不完整，请重试")
+    }
+    return root
+}
+
 internal class OpenAiChatAdapter(
     private val sseClient: SseStreamClient,
     private val json: Json,
@@ -30,7 +59,7 @@ internal class OpenAiChatAdapter(
     private val mediaType = "application/json; charset=utf-8".toMediaType()
     private val tag = "KirariLlmOpenAI"
 
-    override suspend fun stream(request: StreamRequest): Flow<LlmEvent> = callbackFlow {
+    override suspend fun stream(request: StreamRequest): Flow<LlmEvent> = providerEvents {
         val messages = request.effectiveMessages()
         val payload = buildJsonObject {
             put("model", request.model)
@@ -50,15 +79,19 @@ internal class OpenAiChatAdapter(
         sseClient.stream(
             request = baseRequest(request.provider, "${request.provider.baseUrl.trimEnd('/')}/chat/completions", payload, json, mediaType),
             firstDeltaTimeoutMillis = request.firstDeltaTimeoutMillis,
-            onEvent = { _, _, _, data ->
+            onEvent = { _, type, _, data ->
                 if (data == "[DONE]") {
                     SseStreamClient.StreamEventResult(done = true)
                 } else {
-                    val root = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull()
-                        ?: return@stream null
+                    val root = json.streamObject(data, type)
                     val choice = (root["choices"] as? JsonArray)?.firstOrNull()?.jsonObject
                         ?: return@stream null
-                    val delta = choice["delta"]?.jsonObject ?: return@stream null
+                    val reason = choice["finish_reason"]?.jsonPrimitive?.contentOrNull
+                    if (reason != null && reason !in listOf("stop", "tool_calls", "function_call")) {
+                        throw IOException("模型提前结束，回答不完整")
+                    }
+                    val delta = choice["delta"] as? JsonObject ?: JsonObject(emptyMap())
+                    if (!delta["refusal"]?.jsonPrimitive?.contentOrNull.isNullOrEmpty()) throw IOException("模型拒绝回答")
                     reasoningContent.append(delta["reasoning_content"]?.jsonPrimitive?.contentOrNull.orEmpty())
 
                     val textDelta = extractOpenAiContent(delta["content"])
@@ -67,7 +100,7 @@ internal class OpenAiChatAdapter(
                         if (textDeltaCount <= 20 || textDelta.any(Char::isWhitespace)) {
                             logger.d(tag, "chat textDelta#$textDeltaCount len=${textDelta.length} text=${textDelta.visibleWhitespaceForLog()}")
                         }
-                        trySend(LlmEvent.TextDelta(textDelta))
+                        trySendBlocking(LlmEvent.TextDelta(textDelta)).getOrThrow()
                     }
 
                     (delta["tool_calls"] as? JsonArray)?.forEach { item ->
@@ -84,6 +117,7 @@ internal class OpenAiChatAdapter(
 
                     SseStreamClient.StreamEventResult(
                         delta = textDelta.ifEmpty { null },
+                        done = reason != null,
                         activity = delta["tool_calls"] is JsonArray ||
                             !delta["reasoning_content"]?.jsonPrimitive?.contentOrNull.isNullOrEmpty()
                     )
@@ -93,19 +127,16 @@ internal class OpenAiChatAdapter(
         )
 
         for (tc in toolCalls.values) {
-            val name = tc.name ?: continue
-            val args = runCatching { json.parseToJsonElement(tc.arguments.toString()).jsonObject }.getOrNull()
-                ?: continue
+            val name = tc.name ?: throw IOException("模型工具名称缺失")
+            val args = runCatching { json.parseToJsonElement(tc.arguments.toString().ifBlank { "{}" }).jsonObject }.getOrNull()
+                ?: throw IOException("模型工具参数不完整")
             val context = if (reasoningContent.isNotEmpty()) listOf(buildJsonObject {
                 put("type", "openai_reasoning")
                 put("reasoning_content", reasoningContent.toString())
             }) else emptyList()
-            trySend(LlmEvent.ToolCall(tc.id, name, args, providerContext = context))
+            send(LlmEvent.ToolCall(tc.id, name, args, providerContext = context))
         }
-        trySend(LlmEvent.Done)
-        close()
-
-        awaitClose()
+        send(LlmEvent.Done)
     }
 }
 
@@ -117,7 +148,7 @@ internal class OpenAiResponsesAdapter(
     private val mediaType = "application/json; charset=utf-8".toMediaType()
     private val tag = "KirariLlmResponses"
 
-    override suspend fun stream(request: StreamRequest): Flow<LlmEvent> = callbackFlow {
+    override suspend fun stream(request: StreamRequest): Flow<LlmEvent> = providerEvents {
         val messages = request.effectiveMessages()
         val payload = buildJsonObject {
             put("model", request.model)
@@ -147,13 +178,14 @@ internal class OpenAiResponsesAdapter(
             firstDeltaTimeoutMillis = request.firstDeltaTimeoutMillis,
             onEvent = { _, type, _, data ->
                 if (data == "[DONE]") return@stream SseStreamClient.StreamEventResult(done = true)
-                val root = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull()
-                    ?: return@stream null
-                when (type) {
+                val root = json.streamObject(data, type)
+                val event = root["type"]?.jsonPrimitive?.contentOrNull ?: type
+                when (event) {
+                    "response.completed" -> SseStreamClient.StreamEventResult(done = true)
                     "response.output_text.delta" -> {
                         val delta = root["delta"]?.jsonPrimitive?.contentOrNull.orEmpty()
                         if (delta.isNotEmpty()) {
-                            trySend(LlmEvent.TextDelta(delta))
+                            trySendBlocking(LlmEvent.TextDelta(delta)).getOrThrow()
                         }
                         SseStreamClient.StreamEventResult(delta = delta)
                     }
@@ -168,7 +200,7 @@ internal class OpenAiResponsesAdapter(
                     "response.output_item.added", "response.output_item.done" -> {
                         val item = root["item"]?.jsonObject ?: return@stream null
                         if (item["type"]?.jsonPrimitive?.contentOrNull == "reasoning") {
-                            if (type == "response.output_item.done") reasoningItems += item
+                            if (event == "response.output_item.done") reasoningItems += item
                             return@stream SseStreamClient.StreamEventResult(activity = true)
                         }
                         if (item["type"]?.jsonPrimitive?.contentOrNull == "function_call") {
@@ -206,15 +238,12 @@ internal class OpenAiResponsesAdapter(
         )
 
         for (tc in toolCalls.values) {
-            val name = tc.name ?: continue
-            val args = runCatching { json.parseToJsonElement(tc.arguments.toString()).jsonObject }.getOrNull()
-                ?: continue
-            trySend(LlmEvent.ToolCall(tc.id, name, args, reasoningItems.toList()))
+            val name = tc.name ?: throw IOException("模型工具名称缺失")
+            val args = runCatching { json.parseToJsonElement(tc.arguments.toString().ifBlank { "{}" }).jsonObject }.getOrNull()
+                ?: throw IOException("模型工具参数不完整")
+            send(LlmEvent.ToolCall(tc.id, name, args, reasoningItems.toList()))
         }
-        trySend(LlmEvent.Done)
-        close()
-
-        awaitClose()
+        send(LlmEvent.Done)
     }
 }
 
@@ -226,7 +255,7 @@ internal class AnthropicAdapter(
     private val mediaType = "application/json; charset=utf-8".toMediaType()
     private val tag = "KirariLlmAnthropic"
 
-    override suspend fun stream(request: StreamRequest): Flow<LlmEvent> = callbackFlow {
+    override suspend fun stream(request: StreamRequest): Flow<LlmEvent> = providerEvents {
         val messages = request.effectiveMessages()
         val payload = buildJsonObject {
             put("model", request.model)
@@ -258,9 +287,16 @@ internal class AnthropicAdapter(
             firstDeltaTimeoutMillis = request.firstDeltaTimeoutMillis,
             onEvent = { _, type, _, data ->
                 if (data == "[DONE]") return@stream SseStreamClient.StreamEventResult(done = true)
-                val root = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull()
-                    ?: return@stream null
-                when (type) {
+                val root = json.streamObject(data, type)
+                when (root["type"]?.jsonPrimitive?.contentOrNull ?: type) {
+                    "message_stop" -> SseStreamClient.StreamEventResult(done = true)
+                    "message_delta" -> {
+                        val reason = root["delta"]?.jsonObject?.get("stop_reason")?.jsonPrimitive?.contentOrNull
+                        if (reason in listOf("max_tokens", "refusal", "model_context_window_exceeded")) {
+                            throw IOException("模型提前结束，回答不完整")
+                        }
+                        null
+                    }
                     "content_block_start" -> {
                         val index = root["index"]?.jsonPrimitive?.intOrNull ?: return@stream null
                         val block = root["content_block"]?.jsonObject ?: return@stream null
@@ -294,7 +330,7 @@ internal class AnthropicAdapter(
                             "text_delta" -> {
                                 val text = delta["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
                                 if (text.isNotEmpty()) {
-                                    trySend(LlmEvent.TextDelta(text))
+                                    trySendBlocking(LlmEvent.TextDelta(text)).getOrThrow()
                                 }
                                 SseStreamClient.StreamEventResult(delta = text)
                             }
@@ -316,15 +352,12 @@ internal class AnthropicAdapter(
         )
 
         for (tc in toolCallsByIndex.values) {
-            val name = tc.name ?: continue
-            val args = runCatching { json.parseToJsonElement(tc.arguments.toString()).jsonObject }.getOrNull()
-                ?: continue
-            trySend(LlmEvent.ToolCall(tc.id, name, args, thinkingBlocks.values.toList()))
+            val name = tc.name ?: throw IOException("模型工具名称缺失")
+            val args = runCatching { json.parseToJsonElement(tc.arguments.toString().ifBlank { "{}" }).jsonObject }.getOrNull()
+                ?: throw IOException("模型工具参数不完整")
+            send(LlmEvent.ToolCall(tc.id, name, args, thinkingBlocks.values.toList()))
         }
-        trySend(LlmEvent.Done)
-        close()
-
-        awaitClose()
+        send(LlmEvent.Done)
     }
 }
 
@@ -336,7 +369,7 @@ internal class GoogleAdapter(
     private val mediaType = "application/json; charset=utf-8".toMediaType()
     private val tag = "KirariLlmGoogle"
 
-    override suspend fun stream(request: StreamRequest): Flow<LlmEvent> = callbackFlow {
+    override suspend fun stream(request: StreamRequest): Flow<LlmEvent> = providerEvents {
         val messages = request.effectiveMessages()
         val payload = buildJsonObject {
             googleSystem(messages)?.let { put("systemInstruction", it) }
@@ -364,11 +397,16 @@ internal class GoogleAdapter(
         sseClient.stream(
             request = baseRequest(request.provider, url, payload, json, mediaType),
             firstDeltaTimeoutMillis = request.firstDeltaTimeoutMillis,
-            onEvent = { _, _, _, data ->
-                val root = runCatching { json.parseToJsonElement(data).jsonObject }.getOrNull()
-                    ?: return@stream null
+            onEvent = { _, type, _, data ->
+                if (data == "[DONE]") return@stream SseStreamClient.StreamEventResult(done = true)
+                val root = json.streamObject(data, type)
+                if (root["promptFeedback"]?.jsonObject?.get("blockReason")?.jsonPrimitive?.contentOrNull != null) {
+                    throw IOException("模型服务拒绝处理请求")
+                }
                 val candidate = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
                     ?: return@stream null
+                val reason = candidate["finishReason"]?.jsonPrimitive?.contentOrNull
+                if (reason != null && reason != "STOP") throw IOException("模型提前结束，回答不完整")
                 val parts = candidate["content"]?.jsonObject?.get("parts")?.jsonArray.orEmpty()
                 var deltaText = ""
                 parts.forEach { part ->
@@ -383,21 +421,19 @@ internal class GoogleAdapter(
                     }
                 }
                 if (deltaText.isNotEmpty()) {
-                    trySend(LlmEvent.TextDelta(deltaText))
+                    trySendBlocking(LlmEvent.TextDelta(deltaText)).getOrThrow()
                 }
                 SseStreamClient.StreamEventResult(
                     delta = deltaText.ifEmpty { null },
+                    done = reason == "STOP",
                     activity = parts.isNotEmpty()
                 )
             },
             onDelta = {}
         )
 
-        toolCalls.forEach { trySend(it) }
-        trySend(LlmEvent.Done)
-        close()
-
-        awaitClose()
+        toolCalls.forEach { send(it) }
+        send(LlmEvent.Done)
     }
 }
 

@@ -43,7 +43,8 @@ internal class HistoryWorkflowController(
     private val settings: StateFlow<AppSettings>,
     private val solveOperations: SolveOperations,
     private val settingsRepository: SettingsRepository,
-    private val questionCardExporter: QuestionCardExporter? = null
+    private val questionCardExporter: QuestionCardExporter? = null,
+    private val onDeleteFailure: () -> Unit = {}
 ) {
     private val _conversationModelSelections = MutableStateFlow<Map<String, ModelSelection>>(emptyMap())
     private val historyState = solveOperations.observeHistory(settings.map { it.history })
@@ -78,18 +79,18 @@ internal class HistoryWorkflowController(
     )
 
     fun clearHistory() {
-        _conversationModelSelections.value = emptyMap()
-        questionCardExporter?.deleteAllArtifacts()
         scope.launch {
-            solveOperations.clearHistory()
+            if (!solveOperations.clearHistory()) return@launch onDeleteFailure()
+            _conversationModelSelections.value = emptyMap()
+            questionCardExporter?.deleteAllArtifacts()
         }
     }
 
     fun deleteHistoryItem(resultId: String) {
-        _conversationModelSelections.value = _conversationModelSelections.value - resultId
-        questionCardExporter?.deleteArtifacts(resultId)
         scope.launch {
-            solveOperations.removeHistoryResult(resultId)
+            if (!solveOperations.removeHistoryResult(resultId)) return@launch onDeleteFailure()
+            _conversationModelSelections.value = _conversationModelSelections.value - resultId
+            questionCardExporter?.deleteArtifacts(resultId)
         }
     }
 
@@ -145,13 +146,8 @@ internal class HistoryWorkflowController(
         scope.launch { onResult(settingsRepository.setHistoryMarkerColor(recordIds, color)) }
     }
 
-    fun createQuestionCard(resultId: String, onComplete: (QuestionCardArtifact?) -> Unit = {}) {
-        val exporter = questionCardExporter ?: return
-        scope.launch {
-            val result = settings.value.history.firstOrNull { it.id == resultId } ?: return@launch onComplete(null)
-            onComplete(exporter.export(result).getOrNull())
-        }
-    }
+    suspend fun createQuestionCard(host: android.view.ViewGroup, resultId: String): Result<QuestionCardArtifact> =
+        questionCardExporter?.export(host, resultId) ?: Result.failure(IllegalStateException("无法创建题卡"))
 }
 
 internal fun buildHistoryDetailStates(

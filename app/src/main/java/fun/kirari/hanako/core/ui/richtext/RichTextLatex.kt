@@ -75,9 +75,13 @@ internal fun LatexText(
     val resolvedFontSize = if (fontSize == TextUnit.Unspecified) LocalTextStyle.current.fontSize else fontSize
     val pixels = density.formulaPixels(resolvedFontSize)
     val textColor = resolvedStyle.color.takeIf { it != Color.Unspecified } ?: LocalContentColor.current
-    val render by remember(latex, pixels, textColor) {
+    val formulaState = remember(latex, pixels, textColor) {
         FormulaRenderer.state(context = context, latex = latex, pixels = pixels, color = textColor.toArgb())
     }
+    LocalCardFormulas.current?.let { batch ->
+        androidx.compose.runtime.SideEffect { batch.track(formulaState) }
+    }
+    val render by formulaState
     val drawable = render.drawable
     if (drawable == null && !render.failed) {
         Box(modifier.size(with(density) { pixels.toDp() }))

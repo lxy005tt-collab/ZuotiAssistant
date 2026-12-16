@@ -58,18 +58,19 @@ sealed class BubbleState {
 /**
  * 悬浮球菜单项定义
  */
-sealed class BubbleMenuItem {
-    data object ShowAnswer : BubbleMenuItem()
+sealed class BubbleMenuItem(val key: String) {
+    data object ShowAnswer : BubbleMenuItem("answer")
+    data object SearchBank : BubbleMenuItem("bank")
     /** 开始新的上下文，已有对话保留在历史记录 */
-    data object NewConversation : BubbleMenuItem()
+    data object NewConversation : BubbleMenuItem("new")
     /** 选择截图区域并解题 */
-    data object SelectRegion : BubbleMenuItem()
+    data object SelectRegion : BubbleMenuItem("region")
     /** 联网搜索开关 */
-    data object ToggleSearch : BubbleMenuItem()
+    data object ToggleSearch : BubbleMenuItem("web")
     /** 语音识别（占位） */
-    data object VoiceRecognition : BubbleMenuItem()
+    data object VoiceRecognition : BubbleMenuItem("voice")
     /** 关闭悬浮窗及截图会话 */
-    data object Exit : BubbleMenuItem()
+    data object Exit : BubbleMenuItem("exit")
 }
 
 /**

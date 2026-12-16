@@ -10,10 +10,8 @@ import `fun`.kirari.hanako.core.model.ProcessingRoute
 import `fun`.kirari.hanako.core.data.ScreenCaptureMethod
 import `fun`.kirari.hanako.core.data.SettingsRepository
 import `fun`.kirari.hanako.core.data.WebSearchSettings
-import `fun`.kirari.hanako.core.data.availableProviders
 import `fun`.kirari.hanako.core.data.defaultAssistant
 import `fun`.kirari.hanako.core.data.defaultProvider
-import `fun`.kirari.hanako.core.data.modelSelectionFor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -56,27 +54,9 @@ internal class SettingsEditorController(
             repository.update { current ->
                 val remaining = current.providers.filterNot { it.id == providerId }
                 val providers = if (remaining.isEmpty()) listOf(defaultProvider()) else remaining
-                val selectedProviderId = providers.firstOrNull()?.id
-                val fallbackProvider = current.copy(providers = providers).availableProviders().firstOrNull()
-                current.copy(
-                    providers = providers,
-                    selectedProviderId = selectedProviderId,
-                    textModelSelection = remapSelection(
-                        current.modelSelectionFor(ModelPurpose.TEXT),
-                        providers,
-                        fallbackProvider
-                    ),
-                    visionModelSelection = remapSelection(
-                        current.modelSelectionFor(ModelPurpose.VISION),
-                        providers,
-                        fallbackProvider
-                    ),
-                    ocrModelSelection = remapSelection(
-                        current.modelSelectionFor(ModelPurpose.OCR),
-                        providers,
-                        fallbackProvider
-                    )
-                )
+                // SettingsStore normalizes both slots. Never send a removed provider's
+                // model name to a different service or remap the local OCR selection.
+                current.copy(providers = providers)
             }
         }
     }
@@ -172,30 +152,11 @@ internal class SettingsEditorController(
         }
     }
 
-    fun setTrustAllHttpsCertificates(enabled: Boolean) {
-        scope.launch {
-            repository.update { it.copy(trustAllHttpsCertificates = enabled) }
-        }
-    }
-
     fun updateWebSearchSettings(transform: (WebSearchSettings) -> WebSearchSettings) {
         scope.launch {
             repository.update { current ->
                 current.copy(webSearch = transform(current.webSearch))
             }
-        }
-    }
-
-    private fun remapSelection(
-        selection: ModelSelection,
-        providers: List<ModelProviderConfig>,
-        fallbackProvider: ModelProviderConfig?
-    ): ModelSelection {
-        val providerExists = providers.any { it.id == selection.providerId }
-        return when {
-            providerExists -> selection
-            fallbackProvider != null -> selection.copy(providerId = fallbackProvider.id)
-            else -> selection.copy(providerId = null, model = "")
         }
     }
 

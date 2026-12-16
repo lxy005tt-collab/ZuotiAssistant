@@ -21,19 +21,22 @@ internal data class OcrNodeInput(
 internal data class OcrNodeOutput(
     val text: String,
     val pageTexts: List<String>,
-    val providerInfo: String
+    val providerInfo: String,
+    val backupSummary: String? = null
 )
 
 internal data class AnswerNodeInput(
     val capturedImages: CapturedImages,
     val models: ProcessingPipeline.ResolvedModels,
-    val ocrOutput: OcrNodeOutput?
+    val ocrOutput: OcrNodeOutput?,
+    val typedQuestion: String? = null
 )
 
 internal data class AnswerNodeOutput(
     val answer: String,
     val searchOutcome: SearchOutcome?,
-    val messageTraceSummary: String
+    val messageTraceSummary: String,
+    val backupSummary: String? = null
 )
 
 internal data class AnswerWorkflowOutput(
@@ -52,7 +55,8 @@ internal data class AutomationNodeInput(
 internal data class AutomationNodeOutput(
     val automationResult: AutomationResult,
     val searchOutcome: SearchOutcome?,
-    val toolTraceSummary: String
+    val toolTraceSummary: String,
+    val backupSummary: String? = null
 )
 
 internal data class AutomationWorkflowOutput(

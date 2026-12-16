@@ -3,7 +3,6 @@ package `fun`.kirari.hanako.solve.workflow
 import `fun`.kirari.hanako.solve.workflow.tools.AgentTool
 import `fun`.kirari.hanako.solve.workflow.tools.ToolContext
 import `fun`.kirari.hanako.solve.workflow.tools.ToolResult
-import `fun`.kirari.hanako.core.data.ModelProviderConfig
 import `fun`.kirari.hanako.core.model.ProcessingEvent
 import `fun`.kirari.hanako.core.model.ProcessingRoute
 import `fun`.kirari.hanako.core.debug.AppDebugLogStore
@@ -34,26 +33,25 @@ internal class AnswerAgentNode(
             ProcessingRoute.OCR_THEN_LLM -> models.textModel
             ProcessingRoute.MULTIMODAL_DIRECT -> models.visionModel
         }
-        val assistantPrompt = when (models.route) {
-            ProcessingRoute.OCR_THEN_LLM -> assistantPromptWithCopyMarker(models.assistant.textPrompt)
-            ProcessingRoute.MULTIMODAL_DIRECT -> assistantPromptWithCopyMarker(models.assistant.visionPrompt)
-        }
-        val basePrompt = input.ocrOutput?.let { "以下是 OCR 结果，请完成任务：\n${it.text}" }
+        val useImage = input.typedQuestion == null && models.route == ProcessingRoute.MULTIMODAL_DIRECT
+        val assistantPrompt = assistantPromptWithCopyMarker(
+            if (useImage) models.assistant.visionPrompt else models.assistant.textPrompt
+        )
+        val basePrompt = input.typedQuestion ?: input.ocrOutput?.let { "以下是 OCR 结果，请完成任务：\n${it.text}" }
             ?: "请直接基于图片内容完成任务。"
-        val imagesBase64 = if (input.ocrOutput == null) {
+        val imagesBase64 = if (useImage) {
             input.capturedImages.bitmaps.map { it.toBase64Jpeg() }
         } else {
             emptyList()
         }
+        val session = ModelSession(ModelTarget(provider, model), models.answerBackup())
         val runtime = AnswerAgentRuntime(unifiedClient)
         val outcome = runtime.run(
-            provider = provider,
-            model = model,
+            session = session,
             assistantPrompt = assistantPrompt,
             basePrompt = basePrompt,
             imagesBase64 = imagesBase64,
             firstDeltaTimeoutMillis = models.firstDeltaTimeoutMillis,
-            trustAllHttpsCertificates = models.trustAllHttpsCertificates,
             tools = toolsProvider(input),
             toolContext = ToolContext(workflowId = ctx.workflowId, nodeId = id),
             onAnswerDelta = onAnswerDelta,
@@ -66,7 +64,8 @@ internal class AnswerAgentNode(
             output = AnswerNodeOutput(
                 answer = outcome.answer,
                 searchOutcome = outcome.searchOutcome,
-                messageTraceSummary = outcome.messageTraceSummary
+                messageTraceSummary = outcome.messageTraceSummary,
+                backupSummary = session.backupSummary
             ),
             checkpointSummary = "answer ${outcome.answer.length} chars"
         )
@@ -83,13 +82,11 @@ internal class AnswerAgentRuntime(
     private val unifiedClient: UnifiedLLMClient
 ) {
     suspend fun run(
-        provider: ModelProviderConfig,
-        model: String,
+        session: ModelSession,
         assistantPrompt: String,
         basePrompt: String,
         imagesBase64: List<String>,
         firstDeltaTimeoutMillis: Long,
-        trustAllHttpsCertificates: Boolean,
         tools: List<AgentTool>,
         toolContext: ToolContext,
         onAnswerDelta: suspend (String) -> Unit,
@@ -97,18 +94,16 @@ internal class AnswerAgentRuntime(
         initialMessages: List<ChatMessage>? = null
     ): RuntimeAnswerResult {
         suspend fun collectConversation(context: List<ChatMessage>): String = collectSearchAwareTextStream(
-            provider, model, context, emptyList(), firstDeltaTimeoutMillis,
-            trustAllHttpsCertificates, onAnswerDelta
+            session, context, emptyList(), firstDeltaTimeoutMillis,
+            onAnswerDelta
         ).text
         if (tools.isEmpty()) {
             val answer = if (initialMessages != null) collectConversation(initialMessages) else collectTextStream(
-                provider = provider,
-                model = model,
+                session = session,
                 systemPrompt = assistantPrompt,
                 userPrompt = basePrompt,
                 imagesBase64 = imagesBase64,
                 firstDeltaTimeoutMillis = firstDeltaTimeoutMillis,
-                trustAllHttpsCertificates = trustAllHttpsCertificates,
                 onDelta = onAnswerDelta
             )
             return RuntimeAnswerResult(answer = answer, searchOutcome = null, messageTraceSummary = "single_pass")
@@ -122,12 +117,10 @@ internal class AnswerAgentRuntime(
         var latestSearchOutcome: SearchOutcome? = null
         repeat(3) { index ->
             val pass = collectSearchAwareTextStream(
-                provider = provider,
-                model = model,
+                session = session,
                 messages = messages,
                 tools = tools,
                 firstDeltaTimeoutMillis = firstDeltaTimeoutMillis,
-                trustAllHttpsCertificates = trustAllHttpsCertificates,
                 onAnswerDelta = onAnswerDelta
             )
             val toolCall = pass.toolCalls.firstOrNull()
@@ -141,13 +134,11 @@ internal class AnswerAgentRuntime(
                     )
                 }
                 val fallbackAnswer = if (initialMessages != null) collectConversation(messages) else collectTextStream(
-                    provider = provider,
-                    model = model,
+                    session = session,
                     systemPrompt = assistantPrompt,
                     userPrompt = buildEnhancedUserPrompt(basePrompt, latestSearchOutcome),
                     imagesBase64 = imagesBase64,
                     firstDeltaTimeoutMillis = firstDeltaTimeoutMillis,
-                    trustAllHttpsCertificates = trustAllHttpsCertificates,
                     onDelta = onAnswerDelta
                 )
                 return RuntimeAnswerResult(
@@ -178,13 +169,11 @@ internal class AnswerAgentRuntime(
         }
 
         val fallbackAnswer = if (initialMessages != null) collectConversation(messages) else collectTextStream(
-            provider = provider,
-            model = model,
+            session = session,
             systemPrompt = assistantPrompt,
             userPrompt = buildEnhancedUserPrompt(basePrompt, latestSearchOutcome),
             imagesBase64 = imagesBase64,
             firstDeltaTimeoutMillis = firstDeltaTimeoutMillis,
-            trustAllHttpsCertificates = trustAllHttpsCertificates,
             onDelta = onAnswerDelta
         )
         return RuntimeAnswerResult(
@@ -213,25 +202,24 @@ internal class AnswerAgentRuntime(
     )
 
     private suspend fun collectTextStream(
-        provider: ModelProviderConfig,
-        model: String,
+        session: ModelSession,
         systemPrompt: String,
         userPrompt: String,
         imagesBase64: List<String>,
         firstDeltaTimeoutMillis: Long,
-        trustAllHttpsCertificates: Boolean,
         onDelta: suspend (String) -> Unit
     ): String {
         val text = StringBuilder()
-        unifiedClient.stream(
-            provider = provider,
-            model = model,
-            systemPrompt = systemPrompt,
-            userPrompt = userPrompt,
-            imagesBase64 = imagesBase64,
-            firstDeltaTimeoutMillis = firstDeltaTimeoutMillis,
-            trustAllHttpsCertificates = trustAllHttpsCertificates
-        ).collect { event ->
+        session.stream { target ->
+            unifiedClient.stream(
+                provider = target.remote,
+                model = target.model,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                imagesBase64 = imagesBase64,
+                firstDeltaTimeoutMillis = firstDeltaTimeoutMillis,
+            )
+        }.collect { event ->
             when (event) {
                 is LlmEvent.TextDelta -> {
                     text.append(event.text)
@@ -245,24 +233,23 @@ internal class AnswerAgentRuntime(
     }
 
     private suspend fun collectSearchAwareTextStream(
-        provider: ModelProviderConfig,
-        model: String,
+        session: ModelSession,
         messages: List<ChatMessage>,
         tools: List<AgentTool>,
         firstDeltaTimeoutMillis: Long,
-        trustAllHttpsCertificates: Boolean,
         onAnswerDelta: suspend (String) -> Unit
     ): SearchAwareTextResult {
         val text = StringBuilder()
         val toolCalls = mutableListOf<LlmEvent.ToolCall>()
-        unifiedClient.streamMessages(
-            provider = provider,
-            model = model,
-            messages = messages,
-            tools = tools.takeIf { it.isNotEmpty() }?.map { it.definition },
-            firstDeltaTimeoutMillis = firstDeltaTimeoutMillis,
-            trustAllHttpsCertificates = trustAllHttpsCertificates
-        ).collect { event ->
+        session.stream { target ->
+            unifiedClient.streamMessages(
+                provider = target.remote,
+                model = target.model,
+                messages = messages,
+                tools = tools.takeIf { it.isNotEmpty() }?.map { it.definition },
+                firstDeltaTimeoutMillis = firstDeltaTimeoutMillis,
+            )
+        }.collect { event ->
             when (event) {
                 is LlmEvent.TextDelta -> {
                     text.append(event.text)

@@ -3,6 +3,7 @@ package `fun`.kirari.hanako.feature.overlay.window
 import androidx.annotation.DrawableRes
 import `fun`.kirari.hanako.R
 import `fun`.kirari.hanako.core.data.AppSettings
+import `fun`.kirari.hanako.core.data.FloatingWindowSettings
 import `fun`.kirari.hanako.feature.overlay.state.BubbleMenuItem
 
 /**
@@ -27,8 +28,17 @@ data class BubbleMenuEntry(
  * 集中定义菜单顺序、图标与状态
  */
 object BubbleMenuRegistry {
+    fun hasVisibleTools(settings: FloatingWindowSettings) = entries.any { it.item.key !in settings.hiddenTools }
+
+    fun showSearchField(settings: FloatingWindowSettings) = BubbleMenuItem.SearchBank.key !in settings.hiddenTools
+
+    fun shortcuts(settings: FloatingWindowSettings) = entries.filter {
+        it.item != BubbleMenuItem.SearchBank && it.item.key !in settings.hiddenTools
+    }
+
     val entries: List<BubbleMenuEntry> = listOf(
         BubbleMenuEntry(item = BubbleMenuItem.ShowAnswer, label = "答案", iconRes = R.drawable.ic_bubble_answer),
+        BubbleMenuEntry(item = BubbleMenuItem.SearchBank, label = "题库", iconRes = R.drawable.ic_bubble_bank),
         BubbleMenuEntry(item = BubbleMenuItem.NewConversation, label = "新题", iconRes = R.drawable.ic_bubble_new_conversation),
         BubbleMenuEntry(
             item = BubbleMenuItem.SelectRegion,

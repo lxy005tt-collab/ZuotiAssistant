@@ -1,7 +1,6 @@
 package `fun`.kirari.hanako.solve.runtime
 
 import `fun`.kirari.hanako.core.model.ProcessingResult
-import `fun`.kirari.hanako.core.data.historyMetadataFor
 import `fun`.kirari.hanako.core.data.normalizedHistoryMetadata
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -18,8 +17,8 @@ internal class WorkflowResultStore(
     private val persistDelayMillis: Long = 250L
 ) {
     private val persistJobs = mutableMapOf<String, Job>()
-    private val persistVersions = mutableMapOf<String, Long>()
-    private val removedHistoryIds = mutableSetOf<String>()
+    private val persistVersions = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val removedHistoryIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val _liveResults = MutableStateFlow<Map<String, ProcessingResult>>(emptyMap())
     val liveResults: StateFlow<Map<String, ProcessingResult>> = _liveResults.asStateFlow()
 
@@ -65,6 +64,7 @@ internal class WorkflowResultStore(
         if (historyId in removedHistoryIds) return null
         _liveResults.value[historyId]?.let { return it }
         val settings = repository.read()
+        if (historyId in removedHistoryIds) return null
         return settings.history.firstOrNull { it.id == historyId }
     }
 
@@ -73,6 +73,11 @@ internal class WorkflowResultStore(
         persistJobs.remove(historyId)?.cancel()
         persistVersions.remove(historyId)
         _liveResults.update { it - historyId }
+    }
+
+    fun restoreAfterFailedDelete(ids: Set<String>, previous: List<ProcessingResult>) {
+        removedHistoryIds.removeAll(ids)
+        previous.filter { it.id in ids }.forEach(::publish)
     }
 
     fun clear() {
@@ -102,10 +107,11 @@ internal class WorkflowResultStore(
     private suspend fun persistNow(result: ProcessingResult) {
         if (result.id in removedHistoryIds) return
         persistJobs.remove(result.id)?.cancel()
-        persistVersions[result.id] = (persistVersions[result.id] ?: 0L) + 1L
+        val version = (persistVersions[result.id] ?: 0L) + 1L
+        persistVersions[result.id] = version
         repository.update { current ->
+            if (result.id in removedHistoryIds || persistVersions[result.id] != version) return@update current
             val history = listOf(result) + current.history.filterNot { it.id == result.id }
-            val previous = current.historyMetadataFor(result)
             val changed = current.history.firstOrNull { it.id == result.id }?.let { it != result } == true
             val metadata = current.normalizedHistoryMetadata().map { entry ->
                 if (entry.historyId == result.id) entry.copy(
@@ -126,6 +132,7 @@ internal class WorkflowResultStore(
         persistJobs[historyId] = scope.launch {
             delay(persistDelayMillis)
             if (persistVersions[historyId] != version) return@launch
+            persistJobs.remove(historyId) // Never cancel the coroutine committing this update.
             persistNow(_liveResults.value[historyId] ?: result)
         }
     }

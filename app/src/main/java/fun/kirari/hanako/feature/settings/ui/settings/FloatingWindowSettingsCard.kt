@@ -10,7 +10,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,11 +33,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import `fun`.kirari.hanako.core.data.FloatingWindowSettings
 import `fun`.kirari.hanako.feature.overlay.window.DualBubbleView
+import `fun`.kirari.hanako.feature.overlay.window.BubbleMenuRegistry
+import `fun`.kirari.hanako.feature.overlay.state.BubbleMenuItem
 import kotlin.math.roundToInt
 
 @Composable
 internal fun FloatingWindowSettingsCard(settings: FloatingWindowSettings, onChange: (FloatingWindowSettings) -> Unit) {
     var draft by remember(settings) { mutableStateOf(settings) }
+    var editingTools by remember { mutableStateOf(false) }
     val commit = { onChange(draft) }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(
@@ -65,6 +75,17 @@ internal fun FloatingWindowSettingsCard(settings: FloatingWindowSettings, onChan
             { draft = draft.copy(typewriterEnabled = it); commit() })
         SwitchSettingRow("点空白处收起", "收起后保留当前答案，也不会中断生成。", draft.closeOnOutsideTap,
             { draft = draft.copy(closeOnOutsideTap = it); commit() })
+        if (editingTools) {
+            ShortcutPicker(draft.hiddenTools, onCancel = { editingTools = false }, onSave = {
+                draft = draft.copy(hiddenTools = it)
+                commit()
+                editingTools = false
+            })
+        } else {
+            OutlinedButton(onClick = { editingTools = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("自定义悬浮窗功能")
+            }
+        }
     }
 }
 
@@ -77,5 +98,40 @@ private fun SettingSlider(title: String, value: Int, range: IntRange, valueText:
         }
         Slider(value.toFloat(), onValueChange = { onChange(it.roundToInt()) },
             valueRange = range.first.toFloat()..range.last.toFloat(), onValueChangeFinished = onCommit)
+    }
+}
+
+@Composable
+private fun ShortcutPicker(hidden: Set<String>, onCancel: () -> Unit, onSave: (Set<String>) -> Unit) {
+    var draft by remember(hidden) { mutableStateOf(hidden) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("显示的功能", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            TextButton(onClick = { draft = emptySet() }) { Text("全部显示") }
+        }
+        BubbleMenuRegistry.entries.chunked(2).forEach { pair ->
+            Row(Modifier.fillMaxWidth()) {
+                pair.forEach { entry ->
+                    val key = entry.item.key
+                    val checked = key !in draft
+                    Row(Modifier.weight(1f).heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .toggleable(checked, role = Role.Checkbox) { show ->
+                            draft = if (show) draft - key else draft + key
+                        }.padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Checkbox(checked = checked, onCheckedChange = null)
+                        Text(if (entry.item == BubbleMenuItem.SearchBank) "题库搜索框" else entry.label,
+                            style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onCancel) { Text("取消") }
+            TextButton(onClick = { onSave(draft) }) { Text("完成") }
+        }
     }
 }

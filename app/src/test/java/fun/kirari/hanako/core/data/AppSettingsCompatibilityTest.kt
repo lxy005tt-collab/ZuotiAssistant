@@ -13,6 +13,22 @@ class AppSettingsCompatibilityTest {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     @Test
+    fun unknownRouteRequiresExplicitRecoveryAndSurvivesNextRead() {
+        val raw = """{"providers":[{"name":"saved"}],"history":[
+            {"id":"saved","route":"UNKNOWN_ROUTE","assistantName":"helper","answer":"kept"}]}"""
+        assertNull(json.readStoredSettings(raw))
+        assertNull(json.readStoredSettings(""))
+        assertNull(json.readStoredSettings("{"))
+        assertNull(json.recoverStoredSettings("{"))
+        assertNull(json.recoverStoredSettings("""{"schemaVersion":99999}"""))
+        assertTrue(requireNotNull(json.readStoredSettings(null)).history.isEmpty())
+        val recovered = requireNotNull(json.recoverStoredSettings(raw))
+        val next = requireNotNull(json.readStoredSettings(json.encodeToString(AppSettings.serializer(), recovered)))
+        assertEquals("saved", next.providers.single().name)
+        assertEquals("kept", next.history.single().answer)
+    }
+
+    @Test
     fun removingGatewayPreservesCustomCredentialsChoicesAndHistory() {
         val settings = json.decodeCompatibleAppSettings("""
             {

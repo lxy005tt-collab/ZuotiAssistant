@@ -19,12 +19,19 @@ class FloatingWindowSettingsPersistenceTest {
         assertEquals(ScreenCaptureMethod.SHIZUKU_ADB, settings.screenCaptureMethod)
         assertFalse(settings.automation.bubbleMenuEnabled)
         assertTrue(settings.overlayStealthEnabled)
-        assertEquals(true, settings.trustAllHttpsCertificates)
+        assertTrue(settings.providers.none { it.allowTestCertificate })
+        val url = "https://dev.example.test/api"
+        val provider = ModelProviderConfig(baseUrl = url, testCertificateBaseUrl = url)
+        assertTrue(provider.allowTestCertificate)
+        assertFalse(provider.copy(baseUrl = "https://other.example.test/api").allowTestCertificate)
+        assertFalse(ModelProviderConfig(baseUrl = url).allowTestCertificate)
+        assertFalse(provider.copy(baseUrl = "http://localhost", testCertificateBaseUrl = "http://localhost").allowTestCertificate)
     }
 
     @Test
     fun editedDisplaySettingsSurvivePersistenceAlongsideCaptureChoice() {
-        val display = FloatingWindowSettings(85, 70, 20, typewriterEnabled = false, closeOnOutsideTap = false)
+        val display = FloatingWindowSettings(85, 70, 20, typewriterEnabled = false, closeOnOutsideTap = false,
+            hiddenTools = setOf("web", "region", "bank"))
         val settings = AppSettings(floatingWindow = display, screenCaptureMethod = ScreenCaptureMethod.SHIZUKU_ADB)
         val restored = json.decodeFromString<AppSettings>(json.encodeToString(settings)).normalize()
         assertEquals(display, restored.floatingWindow)

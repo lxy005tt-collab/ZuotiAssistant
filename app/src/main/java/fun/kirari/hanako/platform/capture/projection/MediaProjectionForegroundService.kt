@@ -11,7 +11,6 @@ import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
-import android.media.Image
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -25,31 +24,31 @@ import androidx.core.app.NotificationCompat
 import `fun`.kirari.hanako.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import java.nio.ByteBuffer
+import `fun`.kirari.hanako.platform.capture.CaptureLaunchContract
+import `fun`.kirari.hanako.platform.capture.CaptureLaunchMode
 
 class MediaProjectionForegroundService : Service() {
-    override fun onCreate() {
-        super.onCreate()
-        createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
-    }
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                ProjectionSessionManager.stop()
-                stopSelf()
-            }
-
-            ACTION_START_SESSION -> {
-                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Int.MIN_VALUE)
-                val resultData = intent.getParcelableExtraCompat<Intent>(EXTRA_RESULT_DATA)
-                if (resultCode != Int.MIN_VALUE && resultData != null) {
-                    ProjectionSessionManager.startSession(this, resultCode, resultData)
-                }
-            }
+        val code = intent?.getIntExtra(EXTRA_RESULT_CODE, 0)
+        val data = intent?.getParcelableExtraCompat<Intent>(EXTRA_RESULT_DATA)
+        if (intent?.action != ACTION_START_SESSION || code != android.app.Activity.RESULT_OK || data == null) {
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
-        return START_STICKY
+        try {
+            createNotificationChannel()
+            startForeground(NOTIFICATION_ID, buildNotification())
+            ProjectionSessionManager.startSession(this, code, data) { stopSelf(startId) }
+            val mode = CaptureLaunchMode.entries.firstOrNull {
+                it.name == intent.getStringExtra(CaptureLaunchContract.EXTRA_LAUNCH_MODE)
+            } ?: CaptureLaunchMode.NORMAL
+            startService(CaptureLaunchContract.overlayServiceIntent(this, mode))
+        } catch (error: RuntimeException) {
+            ProjectionSessionManager.stop()
+            stopSelf(startId)
+            android.widget.Toast.makeText(this, "无法创建屏幕捕捉会话，请重新授权", android.widget.Toast.LENGTH_LONG).show()
+        }
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -98,108 +97,135 @@ class MediaProjectionForegroundService : Service() {
 object ProjectionSessionManager {
     private val _sessionActive = MutableStateFlow(false)
     val sessionActive: StateFlow<Boolean> = _sessionActive
-    @Volatile
-    private var mediaProjection: MediaProjection? = null
-    @Volatile
-    private var imageReader: ImageReader? = null
-    @Volatile
-    private var virtualDisplay: VirtualDisplay? = null
-    @Volatile
+    private var projection: MediaProjection? = null
+    private var reader: ImageReader? = null
+    private var display: VirtualDisplay? = null
     private var callback: MediaProjection.Callback? = null
-    @Volatile
-    private var width: Int = 0
-    @Volatile
-    private var height: Int = 0
+    private var unregisterDisplay: (() -> Unit)? = null
 
-    fun startSession(context: Context, resultCode: Int, data: Intent) {
+    @Synchronized
+    fun startSession(context: Context, resultCode: Int, data: Intent, onEnded: () -> Unit) {
         stop()
-
-        val manager = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val projection = manager.getMediaProjection(resultCode, data)
-            ?: error("无法创建屏幕捕捉会话")
-        val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val metrics = DisplayMetrics()
+        val manager = context.getSystemService(MediaProjectionManager::class.java)
+        val active = manager.getMediaProjection(resultCode, data) ?: error("无法创建屏幕捕捉会话")
+        projection = active
+        val handler = Handler(Looper.getMainLooper())
+        val wm = context.getSystemService(WindowManager::class.java)
         @Suppress("DEPRECATION")
-        windowManager.defaultDisplay.getRealMetrics(metrics)
+        fun metrics() = DisplayMetrics().also { wm.defaultDisplay.getRealMetrics(it) }
+        val initial = metrics()
 
-        width = metrics.widthPixels
-        height = metrics.heightPixels
-        val density = metrics.densityDpi
-        val localReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
-        val localCallback = object : MediaProjection.Callback() {
-            override fun onStop() {
-                stop()
+        fun end() {
+            if (projection !== active) return
+            stop()
+            onEnded()
+        }
+
+        fun resize(width: Int, height: Int, density: Int) {
+            if (projection !== active || width <= 0 || height <= 0) return
+            try {
+                resizeReader(width, height, density)
+            } catch (error: RuntimeException) {
+                end()
             }
         }
-        projection.registerCallback(localCallback, Handler(Looper.getMainLooper()))
-        val localDisplay = projection.createVirtualDisplay(
-            "hanako-live-capture",
-            width,
-            height,
-            density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            localReader.surface,
-            null,
-            null
-        )
 
-        mediaProjection = projection
-        imageReader = localReader
-        virtualDisplay = localDisplay
-        callback = localCallback
+        val listener = object : MediaProjection.Callback() {
+            override fun onStop() = end()
+
+            override fun onCapturedContentResize(width: Int, height: Int) {
+                resize(width, height, context.resources.displayMetrics.densityDpi)
+            }
+        }
+        callback = listener
+        active.registerCallback(listener, handler)
+        val target = ImageReader.newInstance(initial.widthPixels, initial.heightPixels, PixelFormat.RGBA_8888, 3)
+        reader = target
+        display = checkNotNull(active.createVirtualDisplay(
+            "hanako-live-capture", target.width, target.height, initial.densityDpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, target.surface, null, null
+        ))
+        if (Build.VERSION.SDK_INT < 34) {
+            val displays = context.getSystemService(DisplayManager::class.java)
+            val changes = object : DisplayManager.DisplayListener {
+                override fun onDisplayChanged(displayId: Int) {
+                    if (displayId != android.view.Display.DEFAULT_DISPLAY) return
+                    val now = metrics()
+                    resize(now.widthPixels, now.heightPixels, now.densityDpi)
+                }
+                override fun onDisplayAdded(displayId: Int) = Unit
+                override fun onDisplayRemoved(displayId: Int) = Unit
+            }
+            displays.registerDisplayListener(changes, handler)
+            unregisterDisplay = { displays.unregisterDisplayListener(changes) }
+        }
         _sessionActive.value = true
     }
 
-    fun hasActiveSession(): Boolean {
-        return mediaProjection != null && imageReader != null && virtualDisplay != null
+    @Synchronized
+    private fun resizeReader(width: Int, height: Int, density: Int) {
+        val previous = reader ?: return
+        if (previous.width == width && previous.height == height) return
+        val output = display ?: return
+        val replacement = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+        try {
+            output.resize(width, height, density)
+            output.surface = replacement.surface
+            reader = replacement
+        } finally {
+            if (reader === replacement) previous.close() else replacement.close()
+        }
     }
 
+    fun hasActiveSession(): Boolean = _sessionActive.value
+
+    @Synchronized
     fun discardPendingFrames() {
-        val reader = imageReader ?: error("屏幕捕捉会话未初始化")
-        reader.acquireLatestImage()?.close()
+        reader?.acquireLatestImage()?.close()
     }
 
-    fun captureLatestBitmap(): Bitmap {
-        val reader = imageReader ?: error("屏幕捕捉会话未初始化")
-        val image = waitForImage(reader) ?: error("未获取到屏幕内容")
+    suspend fun captureLatestBitmap(): Bitmap {
+        repeat(15) {
+            readFrame()?.let { return it }
+            kotlinx.coroutines.delay(40L)
+        }
+        error("未获取到屏幕内容")
+    }
+
+    // Release/resize cannot invalidate a plane mid-copy. Never hold the lock waiting for a frame.
+    @Synchronized
+    private fun readFrame(): Bitmap? {
+        val current = reader ?: error("屏幕捕捉会话未初始化")
+        val image = current.acquireLatestImage() ?: return null
         image.use {
             val plane = it.planes.first()
-            val buffer: ByteBuffer = plane.buffer
-            val pixelStride = plane.pixelStride
-            val rowStride = plane.rowStride
-            val rowPadding = rowStride - pixelStride * width
-            val bitmap = Bitmap.createBitmap(
-                width + rowPadding / pixelStride,
-                height,
-                Bitmap.Config.ARGB_8888
-            )
-            bitmap.copyPixelsFromBuffer(buffer)
-            return Bitmap.createBitmap(bitmap, 0, 0, width, height)
+            val width = it.width
+            val height = it.height
+            val padded = Bitmap.createBitmap(plane.rowStride / plane.pixelStride, height, Bitmap.Config.ARGB_8888)
+            padded.copyPixelsFromBuffer(plane.buffer)
+            if (padded.width == width) return padded
+            return try {
+                Bitmap.createBitmap(padded, 0, 0, width, height)
+            } finally {
+                padded.recycle()
+            }
         }
     }
 
+    @Synchronized
     fun stop() {
-        runCatching { virtualDisplay?.release() }
-        virtualDisplay = null
-        runCatching { imageReader?.close() }
-        imageReader = null
-        mediaProjection?.let { projection ->
-            callback?.let { runCatching { projection.unregisterCallback(it) } }
-            runCatching { projection.stop() }
-        }
-        callback = null
-        mediaProjection = null
-        width = 0
-        height = 0
         _sessionActive.value = false
-    }
-
-    private fun waitForImage(reader: ImageReader): Image? {
-        repeat(15) {
-            reader.acquireLatestImage()?.let { return it }
-            Thread.sleep(40)
-        }
-        return null
+        runCatching { unregisterDisplay?.invoke() }
+        unregisterDisplay = null
+        runCatching { display?.release() }
+        display = null
+        runCatching { reader?.close() }
+        reader = null
+        val active = projection
+        projection = null
+        callback?.let { runCatching { active?.unregisterCallback(it) } }
+        callback = null
+        runCatching { active?.stop() }
     }
 }
 

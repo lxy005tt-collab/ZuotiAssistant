@@ -22,10 +22,12 @@ internal data class PreparedConversationTurn(
     val model: String,
     val messages: List<ChatMessage>,
     val firstDeltaTimeoutMillis: Long,
-    val trustAllHttpsCertificates: Boolean,
     val preparationError: Exception? = null,
-    val tools: List<AgentTool> = emptyList()
-)
+    val tools: List<AgentTool> = emptyList(),
+    val backup: ModelTarget? = null
+) {
+    val session = ModelSession(ModelTarget(provider, model), backup)
+}
 
 internal interface ConversationWorkflowEngine {
     suspend fun prepareTurn(
@@ -66,10 +68,6 @@ internal class ConversationWorkflow(
         val model = when (existingResult.route) {
             ProcessingRoute.OCR_THEN_LLM -> models.textModel
             ProcessingRoute.MULTIMODAL_DIRECT -> models.visionModel
-        }
-        val assistantPrompt = when (existingResult.route) {
-            ProcessingRoute.OCR_THEN_LLM -> models.assistant.textPrompt
-            ProcessingRoute.MULTIMODAL_DIRECT -> models.assistant.visionPrompt
         }
         val (retainedTurns, retainedVersions) = when (intent) {
             is ConversationIntent.NewTurn -> Pair(
@@ -127,6 +125,9 @@ internal class ConversationWorkflow(
                     }
                 }
             }
+            val useImage = started.route == ProcessingRoute.MULTIMODAL_DIRECT &&
+                (started.typedQuestion == null || started.followUpTurns.any { it.screenshotPaths.isNotEmpty() })
+            val assistantPrompt = if (useImage) models.assistant.visionPrompt else models.assistant.textPrompt
             buildMessages(started, if (tools.isNotEmpty()) searchEnabledAssistantPrompt(assistantPrompt) else assistantPrompt)
         } catch (error: CancellationException) {
             throw error
@@ -144,8 +145,8 @@ internal class ConversationWorkflow(
             model = model,
             messages = messages,
             firstDeltaTimeoutMillis = models.firstDeltaTimeoutMillis,
-            trustAllHttpsCertificates = models.trustAllHttpsCertificates,
             preparationError = preparationError,
+            backup = models.answerBackup(existingResult.route),
             tools = tools
         )
     }
@@ -156,13 +157,11 @@ internal class ConversationWorkflow(
     ): String {
         turn.preparationError?.let { throw it }
         return AnswerAgentRuntime(unifiedClient).run(
-            provider = turn.provider,
-            model = turn.model,
+            session = turn.session,
             assistantPrompt = "",
             basePrompt = "",
             imagesBase64 = emptyList(),
             firstDeltaTimeoutMillis = turn.firstDeltaTimeoutMillis,
-            trustAllHttpsCertificates = turn.trustAllHttpsCertificates,
             tools = turn.tools,
             toolContext = ToolContext(workflowId = turn.historyId, nodeId = "conversation"),
             onAnswerDelta = onAnswerDelta,
@@ -182,13 +181,13 @@ internal class ConversationWorkflow(
                 "\n\n用户在同一段对话中连续截图或追问。请按消息顺序结合原图、补充截图和已有对话回答。" +
                 "最新截图可能补充原题，也可能包含新题；以最新问题为准，不要把不同题目的条件混用。"
         )
-        val initialPrompt = when (result.route) {
+        val initialPrompt = result.typedQuestion ?: when (result.route) {
             ProcessingRoute.OCR_THEN_LLM -> result.extractedText.takeIf(String::isNotBlank)?.let {
                 "以下是用户通过悬浮窗提交题目的 OCR 结果，请完成任务：\n$it"
             } ?: "用户通过悬浮窗提交了一道题目。"
             ProcessingRoute.MULTIMODAL_DIRECT -> "请直接基于图片内容完成任务。"
         }
-        val images = if (result.route == ProcessingRoute.MULTIMODAL_DIRECT) {
+        val images = if (result.typedQuestion == null && result.route == ProcessingRoute.MULTIMODAL_DIRECT) {
             attachments.encode(result.allScreenshotPaths, result.screenshotBase64).also {
                 require(it.isNotEmpty()) { "找不到本轮对话的原始截图，请点击「新题」后重新截图" }
             }
@@ -200,7 +199,7 @@ internal class ConversationWorkflow(
         result.followUpTurns.forEach { followUp ->
             val text = buildQuotedPrompt(followUp.userText, followUp.quotedFragments) +
                 if (followUp.extractedText.isNotBlank()) "\n\n本轮截图的 OCR 内容：\n${followUp.extractedText}" else ""
-            val turnImages = if (result.route == ProcessingRoute.MULTIMODAL_DIRECT) {
+            val turnImages = if (result.route == ProcessingRoute.MULTIMODAL_DIRECT && followUp.screenshotPaths.isNotEmpty()) {
                 attachments.encode(followUp.screenshotPaths)
             } else emptyList()
             messages += userMessage(text, turnImages)

@@ -1,10 +1,28 @@
 package `fun`.kirari.hanako.solve.workflow
 
+import android.content.ContextWrapper
+import `fun`.kirari.hanako.core.data.AppSettings
+import `fun`.kirari.hanako.core.data.ModelSelection
+import `fun`.kirari.hanako.feature.overlay.presentation.OverlayAnswerController
+import `fun`.kirari.hanako.feature.overlay.state.BubbleStateMachine
+import `fun`.kirari.hanako.feature.overlay.state.OverlayUiState
+import `fun`.kirari.hanako.platform.capture.ocr.LocalOcrManager
+import `fun`.kirari.hanako.solve.application.SolveOperations
+import `fun`.kirari.hanako.solve.runtime.InMemoryWorkflowHistoryRepository
+import `fun`.kirari.hanako.solve.runtime.WorkflowResultStore
+import `fun`.kirari.hanako.solve.runtime.WorkflowTaskManager
+import `fun`.kirari.hanako.solve.runtime.WorkflowTaskRegistry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import `fun`.kirari.hanako.core.data.WebSearchSettings
 import `fun`.kirari.hanako.core.data.defaultAssistant
 import `fun`.kirari.hanako.core.data.defaultProvider
 import `fun`.kirari.hanako.core.network.UnifiedLLMClient
 import `fun`.kirari.hanako.core.model.FollowUpTurn
+import `fun`.kirari.hanako.core.model.currentAssistantText
 import `fun`.kirari.hanako.core.model.AnswerVersion
 import `fun`.kirari.hanako.core.model.ProcessingResult
 import `fun`.kirari.hanako.core.model.ProcessingRoute
@@ -263,6 +281,95 @@ class ConversationWorkflowTest {
     }
 
     @Test
+    fun emptyOverlaySendsTextThenRetriesAndContinuesWithoutCaptureOrOcr() = runBlocking {
+        val scope = CoroutineScope(coroutineContext + SupervisorJob())
+        val server = MockWebServer()
+        listOf("answer one", "answer two", "follow-up answer").forEach {
+            server.enqueue(streamResponse("""{"choices":[{"delta":{"content":"$it"},"index":0}]}"""))
+        }
+        server.start()
+        try {
+            val context = ContextWrapper(null)
+            val pipeline = ProcessingPipeline()
+            val history = InMemoryWorkflowHistoryRepository()
+            val factory = HanakoWorkflowFactory(context, UnifiedLLMClient(), LocalOcrManager(context), null, pipeline)
+            val manager = WorkflowTaskManager(history, WorkflowResultStore(history, scope), WorkflowTaskRegistry(),
+                factory, workflow, scope = scope)
+            val state = MutableStateFlow(OverlayUiState(settings = AppSettings(providers = emptyList()),
+                followUpDraft = "  first question  ", composerVisible = true))
+            val controller = OverlayAnswerController(scope, state, SolveOperations(pipeline, manager),
+                BubbleStateMachine(), {}, { _, _ -> error("Unexpected screenshot") })
+            suspend fun awaitResult(): ProcessingResult {
+                val finished = withTimeout(10_000L) { state.first { !it.working } }
+                assertNull(finished.error)
+                return requireNotNull(finished.result)
+            }
+
+            controller.sendFollowUp()
+            assertTrue(state.value.composerVisible)
+            assertEquals("  first question  ", state.value.followUpDraft)
+            assertTrue(history.settings.history.isEmpty())
+            val provider = defaultProvider().copy(baseUrl = server.url("/v1").toString(), apiKey = "test-key")
+            state.value = state.value.copy(settings = AppSettings(providers = listOf(provider),
+                textModelSelection = ModelSelection(provider.id, "text-only")))
+            controller.sendFollowUp()
+            val first = awaitResult()
+            assertEquals("first question", first.typedQuestion)
+            assertEquals("answer one", first.answer)
+            assertTrue(first.followUpTurns.isEmpty())
+            assertTrue(first.conversationScreenshotPaths.isEmpty())
+            assertEquals("", state.value.followUpDraft)
+
+            controller.regenerateCurrentResult()
+            val retry = awaitResult()
+            assertEquals(first.id, retry.id)
+            assertEquals(listOf("answer one", "answer two"), retry.answerVersions.map { it.text })
+            state.value = state.value.copy(followUpDraft = "why?")
+            controller.sendFollowUp()
+            val last = awaitResult()
+            assertEquals("follow-up answer", last.followUpTurns.single().currentAssistantText())
+            assertEquals("first question", history.settings.history.single().typedQuestion)
+            assertTrue(attachments.recognized.isEmpty())
+            assertEquals(3, server.requestCount)
+            repeat(3) { index ->
+                val body = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8()
+                assertTrue(body.contains("first question"))
+                assertTrue(body.contains("text-only"))
+                assertFalse(body.contains("data:image"))
+                assertFalse(body.contains("OCR 结果"))
+                assertFalse(body.contains("请直接基于图片"))
+                if (index == 2) {
+                    assertTrue(body.contains("answer two"))
+                    assertTrue(body.contains("why?"))
+                }
+            }
+        } finally {
+            scope.cancel()
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun visionConversationStartedWithTextAcceptsPlainFollowUpAndThenAnImage() = runTest {
+        val selected = models().copy(textProvider = null, ocrProvider = null).forTextQuestion()
+        assertEquals(ProcessingRoute.MULTIMODAL_DIRECT, selected.route)
+        val first = baseResult().copy(route = selected.route, typedQuestion = "question", answer = "answer")
+        val follow = workflow.prepareTurn(first, selected, ConversationIntent.NewTurn("second"), "second")
+        assertNull(follow.preparationError)
+        assertEquals("question", follow.messages[1].text())
+        assertTrue(follow.messages[1].images().isEmpty())
+        assertTrue(follow.messages[0].text().contains(selected.assistant.textPrompt))
+        val continued = first.copy(followUpTurns = listOf(follow.startedResult.followUpTurns.single().copy(
+            assistantText = "second answer", completed = true)))
+        val withImage = workflow.prepareTurn(continued, selected,
+            ConversationIntent.NewTurn("third", screenshotPaths = listOf("third.jpg")), "third")
+        assertNull(withImage.preparationError)
+        assertEquals(listOf("question", "answer", "second", "second answer", "third"),
+            withImage.messages.drop(1).map { it.text() })
+        assertEquals(listOf("third.jpg"), withImage.messages.last().images())
+    }
+
+    @Test
     fun streamedScreenshotRequest_sendsPriorImageAnswerAndNewImageOverHttp() = runBlocking {
         val server = MockWebServer()
         server.enqueue(streamResponse("""{"choices":[{"delta":{"content":"continued answer"},"index":0}]}"""))
@@ -346,7 +453,6 @@ class ConversationWorkflowTest {
             firstDeltaTimeoutMillis = 1_000L,
             route = ProcessingRoute.OCR_THEN_LLM,
             usingLocalOcr = false,
-            trustAllHttpsCertificates = false,
             webSearchSettings = WebSearchSettings()
         )
     }

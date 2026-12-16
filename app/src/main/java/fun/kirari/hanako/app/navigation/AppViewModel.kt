@@ -9,6 +9,7 @@ import `fun`.kirari.hanako.feature.settings.presentation.AppUpdateController
 import `fun`.kirari.hanako.feature.settings.presentation.AppUpdateUiState
 
 import android.app.Application
+import `fun`.kirari.hanako.feature.bank.QuestionBrowserState
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import `fun`.kirari.hanako.app.HanakoApplication
@@ -43,6 +44,7 @@ import kotlinx.coroutines.withContext
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val tag = "HanakoMainViewModel"
     private val container = (application as HanakoApplication).container
+    internal val questionBrowser = QuestionBrowserState(container.questionBank)
     private val repository: SettingsRepository = container.settingsRepository
     private val localOcrManager: LocalOcrManager = container.localOcrManager
     val settings: StateFlow<AppSettings> = repository.settings.stateIn(
@@ -55,7 +57,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         settings = settings,
         solveOperations = container.workflow.operations,
         settingsRepository = repository,
-        questionCardExporter = QuestionCardExporter(application, repository)
+        questionCardExporter = QuestionCardExporter(application, repository),
+        onDeleteFailure = {
+            android.widget.Toast.makeText(application, "历史删除失败，原始文件已保留", android.widget.Toast.LENGTH_SHORT).show()
+        }
     )
     val historyDetailStates: StateFlow<Map<String, HistoryDetailUiState>> =
         historyWorkflowController.historyDetailStates
@@ -63,7 +68,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         historyWorkflowController.mergedHistory
     private val providerRuntimeController = ProviderRuntimeController(
         scope = viewModelScope,
-        settings = settings,
         providerModelsApi = container.providerModelsApi
     )
     val connectionTestManager: ConnectionTestManager =
@@ -138,6 +142,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun updateModelSelection(purpose: ModelPurpose, selection: ModelSelection) =
         settingsEditorController.updateModelSelection(purpose, selection)
 
+    fun setBackupModel(purpose: ModelPurpose, selection: ModelSelection, favorite: Boolean = false) =
+        repository.updateModelSelectionWithFavorite(viewModelScope, purpose, selection, favorite, backup = true)
+
     fun syncLocalOcrInstallation() {
         viewModelScope.launch {
             AppDebugLogStore.i("LocalOcrUi", "syncLocalOcrInstallation start")
@@ -187,10 +194,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.update { it.copy(reasoningEffort = effort) } }
     }
 
-    fun setTrustAllHttpsCertificates(enabled: Boolean) {
-        settingsEditorController.setTrustAllHttpsCertificates(enabled)
-    }
-
     fun updateWebSearchSettings(transform: (WebSearchSettings) -> WebSearchSettings) {
         settingsEditorController.updateWebSearchSettings(transform)
     }
@@ -238,8 +241,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setHistoryMarkerColor(recordIds: Set<String>, color: HistoryMarkerColor?, onResult: (HistoryCommandResult) -> Unit = {}) =
         historyWorkflowController.setMarkerColor(recordIds, color, onResult)
 
-    fun createQuestionCard(resultId: String, onComplete: (QuestionCardArtifact?) -> Unit = {}) =
-        historyWorkflowController.createQuestionCard(resultId, onComplete)
+    suspend fun createQuestionCard(host: android.view.ViewGroup, resultId: String): Result<QuestionCardArtifact> =
+        historyWorkflowController.createQuestionCard(host, resultId)
 
     fun testProviderConnection(provider: ModelProviderConfig) {
         providerRuntimeController.testProviderConnection(provider)

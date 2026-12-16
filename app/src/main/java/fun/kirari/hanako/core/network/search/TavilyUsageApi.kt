@@ -45,7 +45,7 @@ internal class TavilyUsageApi(
                 .get()
                 .build()
 
-            clientProvider.clientWithTimeout(trustAllHttps, TIMEOUT_MILLIS)
+            clientProvider.clientWithTimeout(false, TIMEOUT_MILLIS)
                 .newCall(request)
                 .execute()
                 .use { response ->

@@ -181,7 +181,7 @@ class ReasoningRequestTest {
         assertEquals(listOf(ReasoningEffort.AUTO, ReasoningEffort.MAX), supportedReasoningEfforts(kind, "kimi/kimi-k3.1-pro", baseUrl))
         val request = StreamRequest(provider = ProviderConfig(kind, baseUrl, "fixture"), model = "glm-5.2",
             userPrompt = "question", reasoningEffort = ReasoningEffort.NONE,
-            firstDeltaTimeoutMillis = 2500L, trustAllHttpsCertificates = false)
+            firstDeltaTimeoutMillis = 2500L, allowUserCertificates = false)
         val body = buildJsonObject { putReasoning(request) }
         assertEquals(false, body["enable_thinking"]?.jsonPrimitive?.boolean)
         assertFalse(body.containsKey("reasoning_effort"))
@@ -218,7 +218,7 @@ class ReasoningRequestTest {
 
     private fun request(server: MockWebServer, kind: ProviderKind, model: String) = StreamRequest(
         provider = ProviderConfig(kind, server.url("/v1").toString(), apiKey = "test-key"),
-        model = model, userPrompt = "sample question", firstDeltaTimeoutMillis = 2500L, trustAllHttpsCertificates = false
+        model = model, userPrompt = "sample question", firstDeltaTimeoutMillis = 2500L, allowUserCertificates = false
     )
 
     private fun response(body: String) = MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body)

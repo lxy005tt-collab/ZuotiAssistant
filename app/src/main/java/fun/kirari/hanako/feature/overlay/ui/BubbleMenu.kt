@@ -87,7 +87,7 @@ fun BubbleMenu(
     val screenHeightPx = viewportHeightPx ?: configuration.screenHeightDp.toFloat() * density.density
     val anchorCenterX = with(density) { anchorX.toDp() }
     val anchorCenterY = with(density) { anchorY.toDp() }
-    val entries = BubbleMenuRegistry.entries
+    val entries = BubbleMenuRegistry.entries.filter { it.item.key !in settings.floatingWindow.hiddenTools }
 
     val relativeX = anchorX.toFloat() / screenWidthPx
     val relativeY = anchorY.toFloat() / screenHeightPx
@@ -108,7 +108,7 @@ fun BubbleMenu(
     }
 
     // 边界裁剪：计算保证所有菜单项不超出屏幕的最大半径
-    val clampedRadius = remember(anchorX, anchorY, screenWidthPx, screenHeightPx) {
+    val clampedRadius = remember(anchorX, anchorY, screenWidthPx, screenHeightPx, entries.size) {
         computeClampedRadius(
             anchorX = anchorX,
             anchorY = anchorY,

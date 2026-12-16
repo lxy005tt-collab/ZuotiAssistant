@@ -5,6 +5,8 @@ import `fun`.kirari.hanako.feature.settings.ui.assistant.AssistantSettingsScreen
 import `fun`.kirari.hanako.feature.settings.ui.automation.StaticVibrationSettingsScreen
 import `fun`.kirari.hanako.feature.settings.ui.debug.DebugLogScreen
 import `fun`.kirari.hanako.feature.home.ui.HanakoHomeScreen
+import `fun`.kirari.hanako.feature.bank.QuestionBrowser
+import `fun`.kirari.hanako.feature.bank.QuestionImportScreen
 import `fun`.kirari.hanako.feature.home.ui.MainShellScreen
 import `fun`.kirari.hanako.feature.home.ui.MainTopBar
 import `fun`.kirari.hanako.feature.home.ui.Screen
@@ -14,6 +16,7 @@ import `fun`.kirari.hanako.feature.settings.ui.model.ModelSettingsScreen
 import `fun`.kirari.hanako.feature.settings.presentation.ConnectionTestState
 import `fun`.kirari.hanako.core.data.ModelPurpose
 import `fun`.kirari.hanako.core.data.ModelSelection
+import `fun`.kirari.hanako.core.data.modelSelectionFor
 import `fun`.kirari.hanako.feature.history.presentation.HistoryDetailOperation
 import `fun`.kirari.hanako.feature.home.presentation.LocalScrollToTopController
 import `fun`.kirari.hanako.feature.home.presentation.rememberScrollToTopController
@@ -113,7 +116,9 @@ import `fun`.kirari.hanako.core.data.historyDisplayTitle
 import `fun`.kirari.hanako.core.data.QuestionCardArtifact
 import `fun`.kirari.hanako.core.model.loadHistoryBitmap
 import `fun`.kirari.hanako.core.ui.image.ImagePreviewOverlay
-import `fun`.kirari.hanako.core.ui.image.saveBitmapToPictures
+import `fun`.kirari.hanako.core.ui.image.saveToPictures
+import `fun`.kirari.hanako.core.ui.image.imageFailureMessage
+import `fun`.kirari.hanako.core.ui.image.rememberGalleryWriteAccess
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -124,40 +129,56 @@ fun HanakoApp(viewModel: AppViewModel) {
     val context = LocalContext.current
     val overlayEnabled by OverlayRuntimeState.running.collectAsState()
     var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    val openOverlayPermission = {
+        context.startActivity(Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}")
+        ))
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     var modelSelectionDialogState by remember { mutableStateOf(ModelSelectionDialogState()) }
     var historyModelPickerResultId by rememberSaveable { mutableStateOf<String?>(null) }
     var historyQuoteFocused by remember { mutableStateOf(false) }
     var questionCardPreview by remember { mutableStateOf<QuestionCardArtifact?>(null) }
+    val pageScope = rememberCoroutineScope()
+    val host = androidx.compose.ui.platform.LocalView.current.rootView
+        .findViewById<android.view.ViewGroup>(android.R.id.content)
+    val galleryAccess = rememberGalleryWriteAccess()
     val previewQuestionCard: (String) -> Unit = { resultId ->
-        viewModel.createQuestionCard(resultId) { artifact ->
-            if (artifact == null) {
-                Toast.makeText(context, "题目卡片创建失败", Toast.LENGTH_SHORT).show()
-            } else {
+        pageScope.launch {
+            viewModel.createQuestionCard(host, resultId).onSuccess { artifact ->
                 questionCardPreview = artifact
                 Toast.makeText(context, "长按保存", Toast.LENGTH_SHORT).show()
+            }.onFailure { error ->
+                Toast.makeText(context, error.imageFailureMessage("题卡生成失败，请重试"), Toast.LENGTH_SHORT).show()
             }
         }
     }
     val saveQuestionCards: (List<String>) -> Unit = { resultIds ->
-        if (resultIds.isNotEmpty()) {
-            var completed = 0
-            var saved = 0
-            resultIds.forEach { resultId ->
-                viewModel.createQuestionCard(resultId) { artifact ->
-                    artifact?.path?.loadHistoryBitmap()?.let { bitmap ->
-                        if (saveBitmapToPictures(context, bitmap, "hanako_question_card_${artifact.id}.png")) saved++
+        if (resultIds.isNotEmpty()) galleryAccess {
+            pageScope.launch {
+                var saved = 0
+                val failures = mutableMapOf<String, Int>()
+                fun failed(reason: String) { failures[reason] = (failures[reason] ?: 0) + 1 }
+                for (id in resultIds) {
+                    val card = viewModel.createQuestionCard(host, id)
+                    val artifact = card.getOrNull()
+                    if (artifact == null) {
+                        failed(card.exceptionOrNull()?.imageFailureMessage("题卡生成失败") ?: "题卡生成失败")
+                        continue
                     }
-                    completed++
-                    if (completed == resultIds.size) {
-                        val failed = resultIds.size - saved
-                        Toast.makeText(
-                            context,
-                            if (failed == 0) "已保存 ${saved} 张图片" else if (saved == 0) "保存失败，请检查相册权限或存储空间" else "已保存 ${saved} 张图片，${failed} 张保存失败",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                    val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        saveToPictures(context, "hanako_question_card_${artifact.id}.png") { out ->
+                            java.io.File(artifact.path).inputStream().use { it.copyTo(out) }
+                        }
                     }
+                    result.onSuccess { saved++ }.onFailure { failed(it.imageFailureMessage("相册写入失败")) }
                 }
+                val receipt = buildString {
+                    append("已保存 $saved 张图片")
+                    failures.forEach { (reason, count) -> append("，$count 张$reason") }
+                }
+                Toast.makeText(context, receipt, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -177,7 +198,6 @@ fun HanakoApp(viewModel: AppViewModel) {
     }
 
     val mainPagerState = rememberPagerState(pageCount = { Screen.entries.size })
-    val pageScope = rememberCoroutineScope()
     var pageSwitchJob by remember { mutableStateOf<Job?>(null) }
     // The pager is the single source of truth for taps, swipes and back navigation.
     // A reverse tap interrupts the existing scroll from its current offset instead
@@ -254,6 +274,8 @@ fun HanakoApp(viewModel: AppViewModel) {
                                     if (currentRoute?.startsWith("$ROUTE_HANAKO_HISTORY_GROUP_DETAIL/") == true) {
                                         val groupId = backStackEntry?.arguments?.getString(ARG_GROUP_ID)
                                         settings.historyGroups.firstOrNull { it.id == groupId }?.name ?: "分组"
+                                    } else if (currentRoute == ROUTE_QUESTION_BANK && viewModel.questionBrowser.selectedId != null) {
+                                        "题目详情"
                                     } else appTitle(currentRoute, currentScreen),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -261,7 +283,11 @@ fun HanakoApp(viewModel: AppViewModel) {
                         },
                         navigationIcon = {
                             if (currentRoute != null && currentRoute != ROUTE_HOME_SHELL) {
-                                IconButton(onClick = { navController.popBackStack() }) {
+                                IconButton(onClick = {
+                                    if (currentRoute != ROUTE_QUESTION_BANK || !viewModel.questionBrowser.back()) {
+                                        navController.popBackStack()
+                                    }
+                                }) {
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                                 }
                             }
@@ -321,18 +347,15 @@ fun HanakoApp(viewModel: AppViewModel) {
                             pagerState = mainPagerState,
                             hanakoContent = {
                                 HanakoHomeScreen(
+                                    onOpenQuestionBank = {
+                                        viewModel.questionBrowser.reset()
+                                        navController.navigate(ROUTE_QUESTION_BANK)
+                                    },
                                     onToggleStealth = viewModel::setOverlayStealthEnabled,
                                     settings = settings,
                                     overlayEnabled = overlayEnabled,
                                     hasOverlayPermission = hasOverlayPermission,
-                                    onOpenOverlayPermission = {
-                                        context.startActivity(
-                                            Intent(
-                                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                                Uri.parse("package:${context.packageName}")
-                                            )
-                                        )
-                                    },
+                                    onOpenOverlayPermission = openOverlayPermission,
                                     onToggleOverlay = { enabled ->
                                         if (enabled) {
                                             when (
@@ -377,6 +400,22 @@ fun HanakoApp(viewModel: AppViewModel) {
                                 )
                             }
                         )
+                    }
+                    composable(ROUTE_QUESTION_BANK) {
+                        val browser = viewModel.questionBrowser
+                        BackHandler(enabled = browser.canGoBack) { browser.back() }
+                        QuestionBrowser(
+                            state = browser,
+                            settings = settings,
+                            onImport = { navController.navigate(ROUTE_QUESTION_IMPORT) },
+                            onOpenHistory = { navController.navigate(historyDetailRoute(it)) }
+                        )
+                    }
+                    composable(ROUTE_QUESTION_IMPORT) {
+                        QuestionImportScreen(viewModel.questionBrowser.repository, viewModel.questionBrowser.category) {
+                            viewModel.questionBrowser.reset()
+                            navController.popBackStack()
+                        }
                     }
                     composable(ROUTE_HANAKO_HISTORY) {
                         val mergedHistory by viewModel.mergedHistory.collectAsState()
@@ -505,7 +544,7 @@ fun HanakoApp(viewModel: AppViewModel) {
                             onSelectConversationModel = {
                                 if (resultId != null && conversationModelPurpose != null) {
                                     historyModelPickerResultId = resultId
-                                    modelSelectionDialogState = modelSelectionDialogState.copy(
+                                    modelSelectionDialogState = ModelSelectionDialogState(
                                         providerPickerTarget = conversationModelPurpose
                                     )
                                 }
@@ -556,8 +595,12 @@ fun HanakoApp(viewModel: AppViewModel) {
                             settings = settings,
                             onReasoningEffortChange = viewModel::setReasoningEffort,
                             onClearModel = { viewModel.updateModelSelection(it, ModelSelection()) },
+                            onClearBackup = { viewModel.setBackupModel(it, ModelSelection()) },
+                            onPickBackup = {
+                                modelSelectionDialogState = ModelSelectionDialogState(providerPickerTarget = it, pickingBackup = true)
+                            },
                             onPickModel = {
-                                modelSelectionDialogState = modelSelectionDialogState.copy(
+                                modelSelectionDialogState = ModelSelectionDialogState(
                                     providerPickerTarget = it
                                 )
                             }
@@ -601,10 +644,13 @@ fun HanakoApp(viewModel: AppViewModel) {
                     composable(ROUTE_SETTINGS_MORE) {
                         MoreSettingsScreen(
                             scrollRoute = ROUTE_SETTINGS_MORE,
+                            onOpenOverlayPermission = openOverlayPermission,
                             floatingWindowSettings = settings.floatingWindow,
-                            trustAllHttpsCertificates = settings.trustAllHttpsCertificates,
+                            completionNotifications = settings.automation.completionNotificationEnabled,
+                            onCompletionNotifications = { enabled ->
+                                viewModel.updateAutomationSettings { it.copy(completionNotificationEnabled = enabled) }
+                            },
                             onUpdateFloatingWindowSettings = viewModel::updateFloatingWindowSettings,
-                            onToggleTrustAllHttpsCertificates = viewModel::setTrustAllHttpsCertificates
                         )
                     }
                     composable(ROUTE_SETTINGS_STATIC_VIBRATION) {
@@ -626,7 +672,17 @@ fun HanakoApp(viewModel: AppViewModel) {
     }
 
     questionCardPreview?.let { artifact ->
-        val bitmap = remember(artifact.path) { artifact.path.loadHistoryBitmap() }
+        val bitmap = androidx.compose.runtime.key(artifact.path) {
+            androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    artifact.path.loadHistoryBitmap()
+                }
+                if (value == null) {
+                    Toast.makeText(context, "题目卡片预览失败", Toast.LENGTH_SHORT).show()
+                    questionCardPreview = null
+                }
+            }.value
+        }
         if (bitmap != null) {
             ImagePreviewOverlay(
                 visible = true,
@@ -634,11 +690,14 @@ fun HanakoApp(viewModel: AppViewModel) {
                 fileName = "hanako_question_card_${artifact.id}",
                 onDismiss = { questionCardPreview = null }
             )
+        }
+    }
+
+    fun saveBackup(purpose: ModelPurpose, selection: ModelSelection, favorite: Boolean = false) {
+        if (settings.modelSelectionFor(purpose) == selection.copy(model = selection.model.trim())) {
+            Toast.makeText(context, "请为备用模型选择不同的模型或提供方", Toast.LENGTH_SHORT).show()
         } else {
-            LaunchedEffect(artifact.path) {
-                Toast.makeText(context, "题目卡片预览失败", Toast.LENGTH_SHORT).show()
-                questionCardPreview = null
-            }
+            viewModel.setBackupModel(purpose, selection, favorite)
         }
     }
 
@@ -650,7 +709,9 @@ fun HanakoApp(viewModel: AppViewModel) {
         onStateChange = { modelSelectionDialogState = it },
         onUpdateModelSelection = { purpose, selection ->
             val resultId = historyModelPickerResultId
-            if (resultId != null) {
+            if (modelSelectionDialogState.pickingBackup) {
+                saveBackup(purpose, selection)
+            } else if (resultId != null) {
                 viewModel.selectHistoryConversationModel(resultId, selection)
                 historyModelPickerResultId = null
             } else {
@@ -659,7 +720,9 @@ fun HanakoApp(viewModel: AppViewModel) {
         },
         onUpdateModelSelectionWithFavorite = { purpose, selection, favoriteModel ->
             val resultId = historyModelPickerResultId
-            if (resultId != null) {
+            if (modelSelectionDialogState.pickingBackup) {
+                saveBackup(purpose, selection, favoriteModel)
+            } else if (resultId != null) {
                 viewModel.selectHistoryConversationModel(
                     resultId = resultId,
                     selection = selection,

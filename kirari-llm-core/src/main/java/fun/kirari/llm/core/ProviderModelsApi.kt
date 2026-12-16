@@ -35,7 +35,7 @@ class ProviderModelsApi(
 
     suspend fun getCatalog(
         provider: ProviderConfig,
-        trustAllHttpsCertificates: Boolean = false
+        allowUserCertificates: Boolean = false
     ): ProviderCatalog = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(provider.modelsRequestUrl())
@@ -43,7 +43,7 @@ class ProviderModelsApi(
             .get()
             .build()
 
-        clientProvider.clientWithTimeout(trustAllHttpsCertificates, CATALOG_TIMEOUT_MILLIS)
+        clientProvider.clientWithTimeout(allowUserCertificates, CATALOG_TIMEOUT_MILLIS)
             .newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 error("Failed to get models: ${response.code} ${response.body?.string()}")
@@ -61,12 +61,12 @@ class ProviderModelsApi(
 
     suspend fun listModels(
         provider: ProviderConfig,
-        trustAllHttpsCertificates: Boolean = false
-    ): List<RemoteModelOption> = getCatalog(provider, trustAllHttpsCertificates).models
+        allowUserCertificates: Boolean = false
+    ): List<RemoteModelOption> = getCatalog(provider, allowUserCertificates).models
 
     suspend fun testConnection(
         provider: ProviderConfig,
-        trustAllHttpsCertificates: Boolean = false
+        allowUserCertificates: Boolean = false
     ): ConnectionTestResult = withContext(Dispatchers.IO) {
         // 空 API Key 早返回，不发网络请求
         if (provider.apiKey.isBlank()) {
@@ -83,7 +83,7 @@ class ProviderModelsApi(
                 .get()
                 .build()
 
-            clientProvider.clientWithTimeout(trustAllHttpsCertificates, TEST_TIMEOUT_MILLIS)
+            clientProvider.clientWithTimeout(allowUserCertificates, TEST_TIMEOUT_MILLIS)
                 .newCall(request).execute().use { response ->
                     val latency = System.currentTimeMillis() - startTime
                     if (!response.isSuccessful) {

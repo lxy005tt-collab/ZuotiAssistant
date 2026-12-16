@@ -87,8 +87,6 @@ import `fun`.kirari.hanako.core.data.historyMetadataFor
 import `fun`.kirari.hanako.core.data.historyDisplayTitle
 import `fun`.kirari.hanako.core.model.ProcessingResult
 import `fun`.kirari.hanako.core.model.ProcessingStatus
-import `fun`.kirari.hanako.core.model.decodeHistoryBitmap
-import `fun`.kirari.hanako.core.model.loadHistoryBitmap
 import `fun`.kirari.hanako.feature.home.presentation.RegisterScrollToTopHandler
 import `fun`.kirari.hanako.core.ui.components.SectionCard
 import kotlinx.coroutines.launch
@@ -322,7 +320,6 @@ private fun HistoryListItem(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val thumbnail = remember(result.screenshotPath, result.screenshotBase64) { result.screenshotPath?.loadHistoryBitmap() ?: result.screenshotBase64?.decodeHistoryBitmap() }
     val metadata = settings.historyMetadataFor(result)
     val title = settings.historyDisplayTitle(result)
     Surface(
@@ -345,9 +342,12 @@ private fun HistoryListItem(
                 Text(buildHistoryMetaLine(result), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(historyPreviewText(result), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            Surface(modifier = Modifier.size(width = 72.dp, height = 92.dp), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-                if (thumbnail != null) Image(thumbnail.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Icon(Icons.Default.Memory, null, tint = MaterialTheme.colorScheme.outline) }
+            if (result.typedQuestion == null || result.conversationScreenshotPaths.isNotEmpty()) {
+                val thumbnail = HistoryScreenshot(result.conversationScreenshotPaths.firstOrNull(), result.screenshotBase64).loadImage(180)
+                Surface(modifier = Modifier.size(width = 72.dp, height = 92.dp), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                    if (thumbnail != null) Image(thumbnail.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Icon(Icons.Default.Memory, null, tint = MaterialTheme.colorScheme.outline) }
+                }
             }
         }
     }
@@ -380,7 +380,7 @@ private fun HistoryListItem(
 }
 
 private fun buildHistoryMetaLine(result: ProcessingResult): String = buildList {
-    add(result.route.displayName())
+    add(result.inputLabel)
     result.lastSearchAtMillis?.let { add("搜题 ${formatHistoryDateTime(it)}") }
 }.joinToString(" · ")
 

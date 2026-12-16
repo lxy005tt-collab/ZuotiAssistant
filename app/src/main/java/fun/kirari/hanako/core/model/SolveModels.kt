@@ -32,8 +32,11 @@ data class ProcessingResult(
     val checkpoints: List<ProcessingCheckpointSummary> = emptyList(),
     val lastSearchAtMillis: Long? = null,
     val lastSearchQuery: String? = null,
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val typedQuestion: String? = null
 ) {
+    val questionText: String get() = typedQuestion ?: extractedText
+
     val allScreenshotPaths: List<String>
         get() = screenshotPaths.ifEmpty {
             screenshotPath?.let(::listOf) ?: emptyList()
@@ -42,6 +45,11 @@ data class ProcessingResult(
     val conversationScreenshotPaths: List<String>
         get() = (allScreenshotPaths + followUpTurns.flatMap { it.screenshotPaths }).distinct()
 }
+
+internal fun ProcessingResult.backupNotice(): String? = buildList {
+    events.lastOrNull { it.title == "备用 OCR" }?.let { add("备用 OCR · ${it.detail}") }
+    if (modelSummary.startsWith("备用 · ")) add(modelSummary)
+}.joinToString("\n").ifEmpty { null }
 
 @Serializable
 data class FollowUpTurn(
@@ -220,9 +228,9 @@ fun FollowUpTurn.withCommittedAssistantVersion(): FollowUpTurn {
     )
 }
 
-fun FollowUpTurn.withAssistantError(message: String): FollowUpTurn {
+fun FollowUpTurn.withAssistantError(message: String, keepPartial: Boolean = false): FollowUpTurn {
     return copy(
-        pendingAssistantText = "",
+        pendingAssistantText = if (keepPartial) pendingAssistantText else "",
         completed = true,
         errorMessage = message
     )

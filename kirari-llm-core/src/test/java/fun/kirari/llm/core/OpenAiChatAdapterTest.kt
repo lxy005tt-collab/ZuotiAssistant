@@ -36,7 +36,7 @@ class OpenAiChatAdapterTest {
 
                     data: [DONE]
 
-                    """.trimIndent()
+                    """.trimIndent() + "\n"
                 )
         )
         server.start()
@@ -53,7 +53,7 @@ class OpenAiChatAdapterTest {
                     systemPrompt = "system",
                     userPrompt = "user",
                     firstDeltaTimeoutMillis = 1_000L,
-                    trustAllHttpsCertificates = false
+                    allowUserCertificates = false
                 )
             ).toList()
 
@@ -76,7 +76,7 @@ class OpenAiChatAdapterTest {
 
                     data: [DONE]
 
-                    """.trimIndent()
+                    """.trimIndent() + "\n"
                 )
         )
         server.start()
@@ -118,7 +118,7 @@ class OpenAiChatAdapterTest {
                     ),
                     tools = listOf(ToolRegistry.WEB_SEARCH_TOOL),
                     firstDeltaTimeoutMillis = 1_000L,
-                    trustAllHttpsCertificates = false
+                    allowUserCertificates = false
                 )
             ).toList()
 

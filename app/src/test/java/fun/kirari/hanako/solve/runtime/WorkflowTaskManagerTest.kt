@@ -45,6 +45,131 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class WorkflowTaskManagerTest {
+    @Test
+    fun deleteAndClearOnlyCleanUpCommittedUnreferencedPrivateScreenshots() = runTest {
+        val storage = java.nio.file.Files.createTempDirectory("history-test").toFile()
+        val images = java.io.File(storage, "history_images").apply { mkdirs() }
+        fun photo(name: String, parent: java.io.File = images) =
+            java.io.File(parent, "$name.jpg").apply { writeText("sample") }
+        val first = photo("first")
+        val follow = photo("follow")
+        val shared = photo("shared")
+        val outside = photo("outside", storage)
+        val a = testProcessingResult("a", screenshotPaths = listOf(first.path, shared.path, outside.path))
+            .copy(followUpTurns = listOf(FollowUpTurn(userText = "why", screenshotPaths = listOf(follow.path))))
+        val b = testProcessingResult("b", screenshotPaths = listOf(shared.path))
+        val harness = ManagerHarness(TestScope(testScheduler),
+            `fun`.kirari.hanako.core.data.AppSettings(history = listOf(a, b), lastResult = a)) { paths ->
+            `fun`.kirari.hanako.core.model.deleteHistoryScreenshots(storage, paths)
+        }
+        try {
+            assertTrue(harness.manager.removeHistoryResult("a"))
+            assertFalse(first.exists())
+            assertFalse(follow.exists())
+            assertTrue(shared.exists())
+            assertTrue(outside.exists())
+            assertTrue(harness.manager.clearHistory())
+            assertFalse(shared.exists())
+            assertTrue(outside.exists())
+            harness.resultStore.upsert(b)
+            assertTrue(harness.repository.settings.history.isEmpty())
+        } finally {
+            storage.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun failedDeletionKeepsFilesAndRestoresTheLiveRecord() = runTest {
+        val scope = TestScope(testScheduler)
+        val memory = InMemoryWorkflowHistoryRepository()
+        val repo = object : WorkflowHistoryRepository by memory {
+            override suspend fun update(transform: (`fun`.kirari.hanako.core.data.AppSettings) -> `fun`.kirari.hanako.core.data.AppSettings) {
+                transform(memory.settings)
+                throw java.io.IOException("storage unavailable")
+            }
+        }
+        val store = WorkflowResultStore(repo, scope)
+        val item = testProcessingResult("id", screenshotPaths = listOf("saved.jpg"))
+        store.restore(item)
+        var cleaned = false
+        val manager = WorkflowTaskManager(repo, store, WorkflowTaskRegistry(), FakeHanakoWorkflowEngine(),
+            FakeConversationWorkflow(), scope = scope, deleteScreenshots = { cleaned = true })
+        assertFalse(manager.removeHistoryResult("id"))
+        assertFalse(cleaned)
+        assertEquals(item, store.latest("id"))
+    }
+
+    @Test
+    fun timeoutIncludesConversationPreparationAndPreservesPartialTurn() = runTest {
+        val harness = ManagerHarness(TestScope(testScheduler))
+        val previous = testProcessingResult("id", answer = "first")
+        harness.conversation.prepareGate = CompletableDeferred()
+        val first = harness.manager.startConversationTask(previous, testModels(), ConversationIntent.NewTurn("first"))
+        advanceUntilIdle()
+        assertEquals(WorkflowTaskStatus.ERROR, harness.manager.tasks.value.getValue(first).status)
+        assertTrue(harness.manager.tasks.value.getValue(first).errorMessage.orEmpty().contains("超时"))
+        harness.conversation.prepareGate = null
+        harness.conversation.gate = CompletableDeferred()
+        harness.conversation.deltas = listOf("partial")
+        harness.manager.startConversationTask(previous, testModels(), ConversationIntent.NewTurn("second"))
+        advanceUntilIdle()
+        val turn = harness.repository.settings.history.single().followUpTurns.single()
+        assertTrue(turn.completed)
+        assertTrue(turn.errorMessage.orEmpty().contains("超时"))
+        assertEquals("partial", turn.pendingAssistantText)
+    }
+
+    @Test
+    fun regenerateAndAutomationTimeoutRetainTheirOutput() = runTest {
+        val harness = ManagerHarness(TestScope(testScheduler))
+        harness.engine.answerGate = CompletableDeferred()
+        harness.engine.answerDeltas["retry"] = listOf("part")
+        harness.manager.startRegenerateAnswerTask(testProcessingResult("retry", "old"), testModels(), emptyList())
+        advanceUntilIdle()
+        val retry = harness.repository.settings.history.single()
+        assertEquals(ProcessingStatus.TIMEOUT, retry.status)
+        assertEquals(listOf("old", "part"), retry.answerVersions.map { it.text })
+        harness.engine.automationGate = CompletableDeferred()
+        harness.engine.generatedHistoryIds += "auto"
+        harness.manager.startAutomationTask(testModels(), emptyList())
+        advanceUntilIdle()
+        val auto = harness.repository.settings.history.first { it.id == "auto" }
+        assertEquals(ProcessingStatus.TIMEOUT, auto.status)
+        assertEquals("thinking", auto.automationThought)
+        assertNull(auto.automationAction)
+    }
+
+    @Test
+    fun answerTimeout() = runTest {
+        val harness = ManagerHarness(testScope = TestScope(testScheduler))
+        harness.engine.generatedHistoryIds += "test"
+        harness.engine.answerDeltas["test"] = listOf("abc")
+        harness.engine.answerGate = CompletableDeferred()
+        val id = harness.manager.startAnswerTask(testModels(), emptyList())
+        advanceUntilIdle()
+        val saved = harness.repository.settings.history.single()
+        assertEquals(WorkflowTaskStatus.ERROR, harness.manager.tasks.value.getValue(id).status)
+        assertEquals(ProcessingStatus.TIMEOUT, saved.status)
+        assertEquals("abc", saved.answer)
+    }
+
+    @Test fun delayedWriteIntoCancellableRepository() = runTest {
+        val memory = InMemoryWorkflowHistoryRepository()
+        val repo = object: WorkflowHistoryRepository by memory {
+            override suspend fun update(transform: (`fun`.kirari.hanako.core.data.AppSettings)->`fun`.kirari.hanako.core.data.AppSettings) {
+                kotlinx.coroutines.delay(1)
+                memory.update(transform)
+            }
+        }
+        val store=WorkflowResultStore(repo, TestScope(testScheduler))
+        store.upsert(testProcessingResult("id"))
+        store.update("id"){ it.copy(answer="partial") }
+        advanceUntilIdle()
+        assertEquals("partial", memory.settings.history.single().answer)
+        store.updateNow("id"){ it.copy(answer="complete") }
+        assertEquals("complete", memory.settings.history.single().answer)
+    }
+
 
     @Test
     fun conversationTask_streamsIntoUnifiedResultAndTaskState() = runTest {
@@ -472,7 +597,8 @@ class WorkflowTaskManagerTest {
 
 private class ManagerHarness(
     testScope: TestScope,
-    initialSettings: `fun`.kirari.hanako.core.data.AppSettings = `fun`.kirari.hanako.core.data.AppSettings()
+    initialSettings: `fun`.kirari.hanako.core.data.AppSettings = `fun`.kirari.hanako.core.data.AppSettings(),
+    deleteScreenshots: suspend (Set<String>) -> Unit = {}
 ) {
     val repository = InMemoryWorkflowHistoryRepository(initialSettings)
     val resultStore = WorkflowResultStore(
@@ -490,12 +616,14 @@ private class ManagerHarness(
         workflowFactory = engine,
         conversationWorkflow = conversation,
         scope = testScope,
-        processingTimeoutMillis = 90_000L
+        processingTimeoutMillis = 90_000L,
+        deleteScreenshots = deleteScreenshots
     )
 }
 
 private class FakeConversationWorkflow : ConversationWorkflowEngine {
     var deltas: List<String> = emptyList()
+    var prepareGate: CompletableDeferred<Unit>? = null
     var gate: CompletableDeferred<Unit>? = null
 
     override suspend fun prepareTurn(
@@ -504,6 +632,7 @@ private class FakeConversationWorkflow : ConversationWorkflowEngine {
         intent: ConversationIntent,
         turnId: String
     ): PreparedConversationTurn {
+        prepareGate?.await()
         val (prompt, retainedTurns, retainedVersions) = when (intent) {
             is ConversationIntent.NewTurn -> Triple(intent.prompt, existingResult.followUpTurns, emptyList())
             ConversationIntent.RegenerateLatest -> {
@@ -530,7 +659,6 @@ private class FakeConversationWorkflow : ConversationWorkflowEngine {
             model = models.textModel,
             messages = emptyList(),
             firstDeltaTimeoutMillis = models.firstDeltaTimeoutMillis,
-            trustAllHttpsCertificates = false
         )
     }
 
@@ -548,19 +676,19 @@ private class FakeHanakoWorkflowEngine : HanakoWorkflowEngine {
     val generatedHistoryIds = ArrayDeque<String>()
     val answerDeltas = mutableMapOf<String, List<String>>()
     val finalAnswers = mutableMapOf<String, String>()
+    var automationGate: CompletableDeferred<Unit>? = null
     var answerGate: CompletableDeferred<Unit>? = null
 
     override suspend fun prepareBaseResult(
         models: ProcessingPipeline.ResolvedModels,
         bitmaps: List<Bitmap>,
-        detail: String
+        detail: String,
+        typedQuestion: String?
     ): Pair<ProcessingResult, CapturedImages> {
         val historyId = generatedHistoryIds.removeFirstOrNull() ?: "history-${generatedHistoryIds.size + 1}"
-        return baseResult(historyId, models, detail) to CapturedImages(
-            historyId = historyId,
-            bitmaps = bitmaps,
-            screenshotPaths = listOf("$historyId.png")
-        )
+        val paths = if (typedQuestion == null) listOf("$historyId.png") else emptyList()
+        return baseResult(historyId, models, detail).copy(typedQuestion = typedQuestion, screenshotPaths = paths) to
+            CapturedImages(historyId, bitmaps, paths)
     }
 
     override fun prepareRegenerationBaseResult(
@@ -587,18 +715,19 @@ private class FakeHanakoWorkflowEngine : HanakoWorkflowEngine {
     override suspend fun runAnswerWorkflow(
         models: ProcessingPipeline.ResolvedModels,
         capturedImages: CapturedImages,
+        typedQuestion: String?,
         onOcrDelta: suspend (String) -> Unit,
         onAnswerDelta: suspend (String) -> Unit,
         onProgressEvent: suspend (ProcessingEvent) -> Unit
     ): AnswerWorkflowOutput {
         val historyId = capturedImages.historyId
-        onOcrDelta("ocr-$historyId")
+        if (typedQuestion == null) onOcrDelta("ocr-$historyId")
         answerDeltas[historyId].orEmpty().forEach { onAnswerDelta(it) }
         answerGate?.await()
         val finalAnswer = finalAnswers[historyId] ?: answerDeltas[historyId].orEmpty().joinToString("")
         return AnswerWorkflowOutput(
             capturedImages = capturedImages,
-            ocrOutput = OcrNodeOutput(text = "ocr-$historyId", pageTexts = listOf("ocr-$historyId"), providerInfo = "fake"),
+            ocrOutput = if (typedQuestion != null) null else OcrNodeOutput(text = "ocr-$historyId", pageTexts = listOf("ocr-$historyId"), providerInfo = "fake"),
             answerOutput = AnswerNodeOutput(answer = finalAnswer, searchOutcome = null, messageTraceSummary = "fake"),
             checkpoints = emptyList()
         )
@@ -611,6 +740,10 @@ private class FakeHanakoWorkflowEngine : HanakoWorkflowEngine {
         onThoughtDelta: suspend (String) -> Unit,
         onProgressEvent: suspend (ProcessingEvent) -> Unit
     ): AutomationWorkflowOutput {
+        automationGate?.let {
+            onThoughtDelta("thinking")
+            it.await()
+        }
         return AutomationWorkflowOutput(
             capturedImages = capturedImages,
             ocrOutput = null,
@@ -687,7 +820,6 @@ private fun testModels(): ProcessingPipeline.ResolvedModels {
         firstDeltaTimeoutMillis = 1_000L,
         route = ProcessingRoute.OCR_THEN_LLM,
         usingLocalOcr = false,
-        trustAllHttpsCertificates = false,
         webSearchSettings = WebSearchSettings()
     )
 }

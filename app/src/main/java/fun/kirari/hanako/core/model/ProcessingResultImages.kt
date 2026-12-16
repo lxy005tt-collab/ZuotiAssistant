@@ -20,21 +20,36 @@ fun Bitmap.saveToHistoryFile(context: Context, id: String, maxDimension: Int = 1
     if (!dir.exists()) dir.mkdirs()
     val file = File(dir, "$id.jpg")
     val scaled = scaleDownIfNeeded(maxDimension)
-    file.outputStream().use { out ->
-        scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
-    }
-    if (scaled !== this) {
-        scaled.recycle()
+    try {
+        file.outputStream().use { out ->
+            check(scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)) { "无法保存截图" }
+        }
+    } catch (error: Throwable) {
+        file.delete()
+        throw error
+    } finally {
+        if (scaled !== this) scaled.recycle()
     }
     return file.absolutePath
 }
 
-fun String.loadHistoryBitmap(): Bitmap? {
-    return runCatching {
-        val file = File(this)
-        if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
-    }.getOrNull()
-}
+fun String.loadHistoryBitmap(maxDimension: Int? = null): Bitmap? = runCatching {
+    val file = File(this)
+    if (!file.isFile) return@runCatching null
+    if (maxDimension == null) return@runCatching BitmapFactory.decodeFile(file.absolutePath)
+    require(maxDimension > 0)
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, options)
+    val longest = maxOf(options.outWidth, options.outHeight)
+    while (longest / options.inSampleSize.coerceAtLeast(1) > maxDimension * 2) {
+        options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
+    }
+    options.inJustDecodeBounds = false
+    BitmapFactory.decodeFile(file.absolutePath, options)
+}.getOrNull()
+
+fun ProcessingResult.loadFirstHistoryBitmap(): Bitmap? =
+    allScreenshotPaths.firstNotNullOfOrNull { it.loadHistoryBitmap() } ?: screenshotBase64?.decodeHistoryBitmap()
 
 fun ProcessingResult.loadHistoryBitmaps(): List<Bitmap> {
     val bitmaps = allScreenshotPaths.mapNotNull { it.loadHistoryBitmap() }.toMutableList()
@@ -60,4 +75,18 @@ private fun Bitmap.scaleDownIfNeeded(maxDimension: Int): Bitmap {
     val targetWidth = (width * scale).toInt().coerceAtLeast(1)
     val targetHeight = (height * scale).toInt().coerceAtLeast(1)
     return Bitmap.createScaledBitmap(this, targetWidth, targetHeight, true)
+}
+
+internal fun deleteHistoryScreenshots(filesDir: File, paths: Set<String>) {
+    val directory = File(filesDir, HISTORY_IMAGES_DIR)
+    if (!directory.isDirectory || directory.canonicalFile != File(filesDir.canonicalFile, HISTORY_IMAGES_DIR)) return
+    paths.forEach { path ->
+        runCatching {
+            val image = File(path)
+            if (image.parentFile == directory && image.canonicalFile == File(directory.canonicalFile, image.name)
+                && image.isFile && image.extension == "jpg") {
+                check(image.delete() || !image.exists())
+            }
+        }.onFailure { android.util.Log.w("HistoryImages", "无法删除历史截图") }
+    }
 }

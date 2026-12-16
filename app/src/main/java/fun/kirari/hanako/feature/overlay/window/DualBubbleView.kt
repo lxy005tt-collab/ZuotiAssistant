@@ -36,6 +36,7 @@ internal class DualBubbleView(
     private var backgroundOpacity = .94f
     private val density get() = resources.displayMetrics.density * sizeScale
     val diameter get() = (48 * density).roundToInt()
+    val buttonDiameter get() = diameter - 2 * (4 * density).roundToInt()
     val inset get() = (6 * density).roundToInt()
     val gap get() = (8 * density).roundToInt()
     val desiredWidth get() = diameter * 2 + gap + inset * 2
@@ -249,7 +250,7 @@ internal class DualBubbleView(
         paint.alpha = 255
         paint.style = Paint.Style.FILL
         paint.color = settingsFill
-        val buttonRadius = diameter / 2f - 4 * density
+        val buttonRadius = buttonDiameter / 2f
         val cy = leftCircle.centerY()
         val leftCx = leftCircle.centerX()
         canvas.drawCircle(leftCx, cy, buttonRadius, paint)

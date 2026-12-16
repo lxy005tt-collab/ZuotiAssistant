@@ -22,6 +22,8 @@ fun ModelSettingsScreen(
     settings: AppSettings,
     onPickModel: (ModelPurpose) -> Unit,
     onClearModel: (ModelPurpose) -> Unit,
+    onPickBackup: (ModelPurpose) -> Unit,
+    onClearBackup: (ModelPurpose) -> Unit,
     onReasoningEffortChange: (ReasoningEffort) -> Unit
 ) {
     LazyColumn(
@@ -30,13 +32,15 @@ fun ModelSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("多模态可独立解题。使用 OCR 解题时，才需要同时选择文本和 OCR 模型。未使用的模型可以留空。",
+            Text("主模型在输出前失败、超时或返回空内容时，自动尝试一次备用模型。备用服务会收到同一请求，可能包含截图和对话，并可能单独计费。",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         listOf(ModelPurpose.VISION, ModelPurpose.TEXT, ModelPurpose.OCR).forEach { purpose ->
             item(key = purpose.name) {
                 SettingsGroup {
                     ModelPurposeItem(settings, purpose, { onPickModel(purpose) }, { onClearModel(purpose) })
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    BackupModelRow(settings, purpose, { onPickBackup(purpose) }, { onClearBackup(purpose) })
                 }
             }
         }
@@ -49,6 +53,35 @@ fun ModelSettingsScreen(
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             }
+        }
+    }
+}
+
+@Composable
+private fun BackupModelRow(settings: AppSettings, purpose: ModelPurpose, onPick: () -> Unit, onClear: () -> Unit) {
+    val backup = settings.backupFor(purpose)
+    val primary = settings.modelSelectionFor(purpose)
+    val local = backup?.isLocalOcrSelection() == true
+    val name = if (local) settings.localOcr.displayName else backup?.model
+    val provider = if (local) "本地设备" else settings.providers.firstOrNull { it.id == backup?.providerId }?.name
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).clickable(onClick = onPick).padding(vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text("备用模型", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(name ?: "未设置 · 点击选择", style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (backup != null) {
+                Text(when {
+                    primary.providerId == null -> "$provider · 选择主模型后生效"
+                    primary.isLocalOcrSelection() -> "$provider · 本地识别失败时会发送截图"
+                    else -> provider.orEmpty()
+                }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (backup != null) TextButton(onClick = onClear) { Text("移除") }
+        IconButton(onClick = onPick) {
+            Icon(Icons.Default.ChevronRight, contentDescription = "选择${purpose.displayName}备用模型",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
         }
     }
 }

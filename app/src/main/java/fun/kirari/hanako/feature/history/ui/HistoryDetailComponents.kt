@@ -1,5 +1,7 @@
 package `fun`.kirari.hanako.feature.history.ui
 
+import `fun`.kirari.hanako.core.model.decodeHistoryBitmap
+import `fun`.kirari.hanako.core.model.loadHistoryBitmap
 import android.graphics.Bitmap
 import android.graphics.Rect
 import androidx.compose.foundation.Image
@@ -49,15 +51,28 @@ internal fun MissingHistoryDetail() {
     }
 }
 
+internal data class HistoryScreenshot(val path: String?, val legacy: String? = null)
+
+@Composable
+internal fun HistoryScreenshot.loadImage(maxDimension: Int? = null): Bitmap? =
+    androidx.compose.runtime.key(this, maxDimension) {
+        androidx.compose.runtime.produceState<Bitmap?>(null) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                path?.loadHistoryBitmap(maxDimension) ?: legacy?.decodeHistoryBitmap()
+            }
+        }.value
+    }
+
 @Composable
 internal fun HistoryScreenshots(
-    screenshots: List<Bitmap>,
+    screenshots: List<HistoryScreenshot>,
     onSingleImagePositioned: (Rect) -> Unit,
     onPreviewImage: (Int) -> Unit
 ) {
     if (screenshots.size == 1) {
+        val bitmap = screenshots[0].loadImage() ?: return
         Image(
-            bitmap = screenshots[0].asImageBitmap(),
+            bitmap = bitmap.asImageBitmap(),
             contentDescription = null,
             modifier = Modifier
                 .fillMaxWidth()
@@ -88,7 +103,7 @@ internal fun HistoryScreenshots(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(horizontal = 4.dp)
             ) {
-                itemsIndexed(screenshots) { index, bitmap ->
+                itemsIndexed(screenshots) { index, screenshot ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -97,7 +112,8 @@ internal fun HistoryScreenshots(
                             .heightIn(min = 200.dp, max = 400.dp)
                             .clickable { onPreviewImage(index) }
                     ) {
-                        Image(
+                        val bitmap = screenshot.loadImage(640)
+                        if (bitmap != null) Image(
                             bitmap = bitmap.asImageBitmap(),
                             contentDescription = "截图 ${index + 1}",
                             modifier = Modifier.fillMaxSize(),

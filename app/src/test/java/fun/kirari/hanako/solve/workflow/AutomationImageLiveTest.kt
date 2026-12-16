@@ -96,7 +96,6 @@ class AutomationImageLiveTest {
             imagesBase64 = listOf(imageBase64),
             tools = ToolRegistry.AUTOMATION_TOOLS,
             firstDeltaTimeoutMillis = 60_000L,
-            trustAllHttpsCertificates = false
         ).collect { event ->
             when (event) {
                 is LlmEvent.TextDelta -> text.append(event.text)

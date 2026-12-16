@@ -1,6 +1,7 @@
 package `fun`.kirari.hanako.feature.history.ui
 
-import android.graphics.Bitmap
+import `fun`.kirari.hanako.core.model.backupNotice
+
 import android.graphics.Rect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,7 +24,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import `fun`.kirari.hanako.core.model.AnswerVersion
 import `fun`.kirari.hanako.core.model.ProcessingResult
-import `fun`.kirari.hanako.core.model.ProcessingRoute
 import `fun`.kirari.hanako.core.model.QuotedFragment
 import `fun`.kirari.hanako.core.ui.components.AnimatedAnswerVersionContent
 import `fun`.kirari.hanako.core.ui.components.AnswerActionBar
@@ -34,7 +34,7 @@ import `fun`.kirari.hanako.platform.clipboard.copyToClipboardWithToast
 @Composable
 internal fun HistoryDetailContent(
     result: ProcessingResult,
-    screenshots: List<Bitmap>,
+    screenshots: List<HistoryScreenshot>,
     answerVersions: List<AnswerVersion>,
     displayedAnswer: String,
     currentVersionIndex: Int,
@@ -88,27 +88,27 @@ internal fun HistoryDetailContent(
                     HistoryScreenshots(screenshots, onSingleImagePositioned, onPreviewImage)
                 }
             }
-            if (result.route == ProcessingRoute.OCR_THEN_LLM) {
+            if (result.hasQuestionTextBlock) {
                 item {
                     ResultContentCard(
-                        title = "OCR 结果",
+                        title = if (result.typedQuestion != null) "提问" else "OCR 结果",
                         actions = {
                             CopyTextButton(
-                                enabled = result.extractedText.isNotBlank(),
+                                enabled = result.questionText.isNotBlank(),
                                 label = "复制原文",
                                 onClick = {
                                     copyToClipboardWithToast(
                                         context,
-                                        "Hanako OCR 原文",
-                                        result.extractedText,
-                                        "已复制 OCR 原文"
+                                        "原文",
+                                        result.questionText,
+                                        "已复制原文"
                                     )
                                 }
                             )
                         }
                     ) {
                         HistoryMarkdownOrEmpty(
-                            result.extractedText,
+                            result.questionText,
                             historyId = result.id,
                             messageId = "${result.id}:initial-question",
                             highlightedBlockId = highlightedBlockId,
@@ -179,6 +179,10 @@ internal fun HistoryDetailContent(
                                 )
                         }
                     ) {
+                        result.backupNotice()?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 8.dp))
+                        }
                         searchStatusText(result.events)?.let {
                             Text(
                                 text = it,

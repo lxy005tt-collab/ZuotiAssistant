@@ -84,6 +84,7 @@ internal fun ModelSelectionDialogs(
 }
 
 internal data class ModelSelectionDialogState(
+    val pickingBackup: Boolean = false,
     val providerModelsPreviewId: String? = null,
     val modelPickerTarget: ModelPurpose? = null,
     val customModelTarget: ModelPurpose? = null,
@@ -106,7 +107,7 @@ private fun ProviderSelectionDialogHost(
         providers = settings.availableProviders(),
         includeLocalOcr = target == ModelPurpose.OCR,
         localOcrInstalled = settings.localOcr.installed,
-        title = "选择${target.displayName}提供方",
+        title = if (state.pickingBackup) "选择${target.displayName}备用提供方" else "选择${target.displayName}提供方",
         onDismiss = { onStateChange(state.copy(providerPickerTarget = null)) },
         onPick = { providerId ->
             if (providerId == LOCAL_OCR_PROVIDER_ID) {
@@ -152,7 +153,7 @@ private fun ModelPickerDialogHost(
     if (pickerProvider != null && pickerTarget != null) {
         ModelPickerDialog(
             provider = pickerProvider,
-            title = modelPickerTitle(pickerTarget),
+            title = if (state.pickingBackup) "选择${pickerTarget.displayName}备用模型" else modelPickerTitle(pickerTarget),
             onDismiss = {
                 onStateChange(state.copy(modelPickerTarget = null, modelPickerProviderId = null))
             },
@@ -175,8 +176,6 @@ private fun ModelPickerDialogHost(
                     )
                 )
             },
-            trustAllHttpsCertificates = settings.trustAllHttpsCertificates
-            ,
             api = providerModelsApi
         )
     }
@@ -224,7 +223,6 @@ private fun ModelPickerDialogHost(
                 onToggleFavoriteModel(previewProvider.id, model)
             },
             onCustomModelRequest = { },
-            trustAllHttpsCertificates = settings.trustAllHttpsCertificates,
             api = providerModelsApi
         )
     }

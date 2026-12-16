@@ -58,7 +58,7 @@ class ProviderAdaptersRegressionTest {
                     ),
                     tools = listOf(ToolRegistry.WEB_SEARCH_TOOL),
                     firstDeltaTimeoutMillis = 1_000L,
-                    trustAllHttpsCertificates = false
+                    allowUserCertificates = false
                 )
             ).toList()
 
@@ -107,7 +107,7 @@ class ProviderAdaptersRegressionTest {
                     userPrompt = "user",
                     tools = listOf(ToolRegistry.WEB_SEARCH_TOOL),
                     firstDeltaTimeoutMillis = 1_000L,
-                    trustAllHttpsCertificates = false
+                    allowUserCertificates = false
                 )
             ).toList()
 
@@ -133,7 +133,7 @@ class ProviderAdaptersRegressionTest {
                     .setHeader("Content-Type", "text/event-stream")
                     .setBody(
                         sseBody(
-                            null to """{"candidates":[{"content":{"parts":[{"text":"Part 1 "},{"text":"Part 2"},{"functionCall":{"name":"web_search","args":{"query":"hanako"}}}]}}]}"""
+                            null to """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"Part 1 "},{"text":"Part 2"},{"functionCall":{"name":"web_search","args":{"query":"hanako"}}}]}}]}"""
                         )
                     )
             )
@@ -151,7 +151,7 @@ class ProviderAdaptersRegressionTest {
                     userPrompt = "user",
                     tools = listOf(ToolRegistry.WEB_SEARCH_TOOL),
                     firstDeltaTimeoutMillis = 1_000L,
-                    trustAllHttpsCertificates = false
+                    allowUserCertificates = false
                 )
             ).toList()
 
@@ -199,7 +199,7 @@ class ProviderAdaptersRegressionTest {
                     userPrompt = "user",
                     tools = listOf(ToolRegistry.WEB_SEARCH_TOOL),
                     firstDeltaTimeoutMillis = 1_000L,
-                    trustAllHttpsCertificates = false
+                    allowUserCertificates = false
                 )
             ).toList()
 

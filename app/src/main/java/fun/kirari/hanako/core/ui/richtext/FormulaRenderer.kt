@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -31,6 +32,35 @@ import java.io.ByteArrayInputStream
 import kotlin.coroutines.resume
 
 internal data class FormulaRender(val drawable: Drawable? = null, val failed: Boolean = false)
+// Only card export needs to wait. Normal on-screen rendering remains asynchronous.
+internal val LocalCardFormulas = androidx.compose.runtime.staticCompositionLocalOf<CardFormulas?> { null }
+
+internal class CardFormulas {
+    private val states = mutableSetOf<State<FormulaRender>>()
+
+    fun track(state: State<FormulaRender>) {
+        states.add(state)
+    }
+
+    suspend fun awaitLayout() {
+        if (states.isEmpty()) return
+        val ready = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+            do {
+                val count = states.size
+                androidx.compose.runtime.snapshotFlow {
+                    states.all { it.value.drawable != null || it.value.failed }
+                }.first { it }
+                // Observe the recomposition caused by the last drawable. Inline math can
+                // introduce another size-specific render during that composition.
+                kotlinx.coroutines.android.awaitFrame()
+                kotlinx.coroutines.android.awaitFrame()
+            } while (states.size != count)
+            true
+        }
+        check(ready == true) { "题目公式排版超时，请重试" }
+    }
+}
+
 private data class FormulaKey(val source: String, val pixels: Float, val color: Int, val display: Boolean)
 
 /** Parse once off the UI thread; measurement and painting share the same cached result. */

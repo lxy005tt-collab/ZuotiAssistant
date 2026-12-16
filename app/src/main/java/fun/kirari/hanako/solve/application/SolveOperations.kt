@@ -58,6 +58,13 @@ internal class SolveOperations(
         return taskHandle(taskId)
     }
 
+    fun startTextAnswer(settings: AppSettings, prompt: String): SolveTaskHandle {
+        val question = prompt.trim()
+        require(question.isNotEmpty()) { "请输入问题" }
+        val models = pipeline.resolveModels(settings).forTextQuestion()
+        return taskHandle(taskManager.startAnswerTask(models, emptyList(), typedQuestion = question))
+    }
+
     fun startAutomation(settings: AppSettings, bitmaps: List<Bitmap>): SolveTaskHandle {
         require(bitmaps.isNotEmpty()) { "没有可处理的截图" }
         val taskId = taskManager.startAutomationTask(
@@ -69,7 +76,7 @@ internal class SolveOperations(
 
     suspend fun regenerate(settings: AppSettings, historyId: String): SolveTaskHandle? {
         val existing = taskManager.latestHistoryResult(historyId) ?: return null
-        val bitmaps = existing.loadHistoryBitmaps()
+        val bitmaps = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { existing.loadHistoryBitmaps() }
         return runCatching { regenerate(settings, existing, bitmaps) }
             .getOrElse { error ->
                 AppDebugLogStore.e(tag, "regenerate start failed historyId=$historyId", error)
@@ -83,8 +90,9 @@ internal class SolveOperations(
         bitmaps: List<Bitmap>
     ): SolveTaskHandle? {
         if (existing.automationAction != null || taskManager.isRunning(existing.id)) return null
-        require(bitmaps.isNotEmpty()) { "找不到原始截图，无法重新生成" }
-        val models = pipeline.resolveModels(settings)
+        require(existing.typedQuestion != null || bitmaps.isNotEmpty()) { "找不到原始截图，无法重新生成" }
+        val resolved = pipeline.resolveModels(settings)
+        val models = if (existing.typedQuestion != null) resolved.forTextQuestion() else resolved
         val taskId = taskManager.startRegenerateAnswerTask(
             existingResult = existing.copy(followUpTurns = emptyList()),
             models = models,
@@ -92,6 +100,8 @@ internal class SolveOperations(
         )
         return taskHandle(taskId)
     }
+
+    suspend fun historyExists(historyId: String) = taskManager.latestHistoryResult(historyId) != null
 
     suspend fun continueConversation(
         settings: AppSettings,
@@ -145,13 +155,9 @@ internal class SolveOperations(
         taskManager.cancelTask(taskId)
     }
 
-    suspend fun clearHistory() {
-        taskManager.clearHistory()
-    }
+    suspend fun clearHistory() = taskManager.clearHistory()
 
-    suspend fun removeHistoryResult(historyId: String) {
-        taskManager.removeHistoryResult(historyId)
-    }
+    suspend fun removeHistoryResult(historyId: String) = taskManager.removeHistoryResult(historyId)
 
     suspend fun completeAutomationAction(historyId: String) {
         taskManager.completeAutomationAction(historyId)

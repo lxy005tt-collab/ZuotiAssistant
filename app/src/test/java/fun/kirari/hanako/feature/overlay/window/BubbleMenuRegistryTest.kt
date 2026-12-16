@@ -16,6 +16,7 @@ class BubbleMenuRegistryTest {
         assertEquals(
             listOf(
                 BubbleMenuItem.ShowAnswer,
+                BubbleMenuItem.SearchBank,
                 BubbleMenuItem.NewConversation,
                 BubbleMenuItem.SelectRegion,
                 BubbleMenuItem.ToggleSearch,

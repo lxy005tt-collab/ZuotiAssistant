@@ -47,7 +47,7 @@ internal class AppUpdateApi(
             .get()
             .build()
 
-        return clientProvider.clientWithTimeout(trustAllHttpsCertificates = false, timeoutMillis = TIMEOUT_MILLIS)
+        return clientProvider.clientWithTimeout(allowUserCertificates = false, timeoutMillis = TIMEOUT_MILLIS)
             .newCall(request)
             .execute()
             .use { response ->
@@ -66,7 +66,7 @@ internal class AppUpdateApi(
             .get()
             .build()
 
-        return clientProvider.clientWithTimeout(trustAllHttpsCertificates = false, timeoutMillis = TIMEOUT_MILLIS)
+        return clientProvider.clientWithTimeout(allowUserCertificates = false, timeoutMillis = TIMEOUT_MILLIS)
             .newCall(request)
             .execute()
             .use { response ->

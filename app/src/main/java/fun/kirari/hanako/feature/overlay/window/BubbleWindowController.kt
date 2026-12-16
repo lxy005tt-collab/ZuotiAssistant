@@ -32,6 +32,10 @@ import `fun`.kirari.hanako.feature.overlay.state.OverlayUiState
 import `fun`.kirari.hanako.feature.overlay.state.isSelectingRegion
 import kotlin.math.roundToInt
 
+internal abstract class BubblePanel(context: Context) : FrameLayout(context) {
+    abstract fun setVisualWidth(width: Int)
+}
+
 /** The controls and every expanded sheet share this single native overlay window. */
 internal class BubbleWindowController(
     private val context: Context,
@@ -54,10 +58,11 @@ internal class BubbleWindowController(
     private var content: FrameLayout? = null
     private var controls: DualBubbleView? = null
     private var params: WindowManager.LayoutParams? = null
-    private var panel: View? = null
+    private var panel: BubblePanel? = null
     private var panelBodyVisible = true
     private var panelWidth = 0
     private var panelHeight = 0
+    private var panelBottomInset = 0
     private var panelArea: CardBounds? = null
     private var anchorX = dp(12)
     private var anchorY = dp(120)
@@ -78,6 +83,8 @@ internal class BubbleWindowController(
     }
     private var appliedAppearance: FloatingWindowSettings? = null
     val headerHeight: Int get() = controls?.desiredHeight ?: cardDp(60)
+    val buttonDiameter: Int get() = controls?.buttonDiameter ?: cardDp(40)
+    val headerSide: Int get() = controls?.let { it.inset + it.diameter + dp(4) } ?: cardDp(58)
     private val cardBackground = GradientDrawable(
         GradientDrawable.Orientation.TL_BR,
         intArrayOf(Color.WHITE, Color.WHITE)
@@ -150,7 +157,7 @@ internal class BubbleWindowController(
         layoutWindow(animate = false)
     }
 
-    fun showPanel(view: View, width: Int, height: Int, safeArea: CardBounds, showBody: Boolean = true) {
+    fun showPanel(view: BubblePanel, width: Int, height: Int, safeArea: CardBounds, bottomInset: Int, showBody: Boolean = true) {
         val host = content ?: return
         if (closing) {
             cancelBoundsAnimation()
@@ -172,6 +179,7 @@ internal class BubbleWindowController(
         host.clipToOutline = showBody
         panelWidth = width
         panelHeight = height
+        panelBottomInset = bottomInset
         panelArea = safeArea
         layoutWindow(animate = true)
     }
@@ -278,7 +286,7 @@ internal class BubbleWindowController(
         val area = panelArea ?: screenArea()
         val anchor = CardBounds(anchorX, anchorY, anchorX + header.desiredWidth, anchorY + header.desiredHeight)
         val width = if (expanded) panelWidth else header.desiredWidth
-        val height = header.desiredHeight + if (expanded && panelBodyVisible) panelHeight + cardDp(8) else 0
+        val height = header.desiredHeight + if (expanded && panelBodyVisible) panelHeight + panelBottomInset else 0
         val target = placeUnifiedWindow(area, anchor, width, height)
         // Once an edge pushes the controls inward, that is their new anchor. Reusing
         // the old bottom/right coordinate makes a shorter card jump back out again.
@@ -287,10 +295,11 @@ internal class BubbleWindowController(
         // Keep the child at its final size while the parent reveals it. This avoids text reflow
         // and prevents the appearing action row from squeezing the answer during growth.
         panel?.let { body ->
-            val bodyHeight = (target.height - header.desiredHeight - cardDp(8)).coerceAtLeast(1)
+            // The panel only intercepts the space between the native buttons in its header.
+            val bodyHeight = (target.height - panelBottomInset).coerceAtLeast(header.desiredHeight)
             val bodyParams = body.layoutParams as? FrameLayout.LayoutParams
-            if (bodyParams == null || bodyParams.width != target.width || bodyParams.height != bodyHeight || bodyParams.topMargin != header.desiredHeight) {
-                body.layoutParams = FrameLayout.LayoutParams(target.width, bodyHeight).apply { topMargin = header.desiredHeight }
+            if (bodyParams == null || bodyParams.width != target.width || bodyParams.height != bodyHeight) {
+                body.layoutParams = FrameLayout.LayoutParams(target.width, bodyHeight)
             }
         }
         val flags = windowFlags(expanded)
@@ -380,6 +389,7 @@ internal class BubbleWindowController(
             invalidateOutline()
         }
         controls?.setVisualWidth(bounds.width)
+        panel?.setVisualWidth(bounds.width)
     }
 
     private fun positionContentOnScreen(bounds: CardBounds) {

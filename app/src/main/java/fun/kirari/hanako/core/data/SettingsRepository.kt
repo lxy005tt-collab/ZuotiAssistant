@@ -147,11 +147,15 @@ class SettingsRepository(private val store: SettingsStore) {
         scope: CoroutineScope,
         purpose: ModelPurpose,
         selection: ModelSelection,
-        favoriteModel: Boolean = false
+        favoriteModel: Boolean = false,
+        backup: Boolean = false
     ) {
         scope.launch {
             store.update { current ->
-                val next = when (purpose) {
+                val next = if (backup) {
+                    current.copy(backupModels = if (selection.providerId == null) current.backupModels - purpose
+                        else current.backupModels + (purpose to selection))
+                } else when (purpose) {
                     ModelPurpose.TEXT -> current.copy(textModelSelection = selection)
                     ModelPurpose.VISION -> current.copy(visionModelSelection = selection)
                     ModelPurpose.OCR -> current.copy(ocrModelSelection = selection)

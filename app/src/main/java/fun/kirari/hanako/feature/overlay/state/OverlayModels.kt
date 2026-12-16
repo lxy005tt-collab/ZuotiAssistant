@@ -12,6 +12,7 @@ internal enum class OverlaySheetMode {
     HOME,
     CROP,
     RESULT,
+    QUESTION_BANK,
     HISTORY
 }
 

@@ -9,32 +9,35 @@ import org.lsposed.hiddenapibypass.HiddenApiBypass
 internal object AntiScreenshotHelper {
     private const val TAG = "AntiScreenshot"
     private var initialized = false
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
     private class Access {
         val viewRoot = View::class.java.getDeclaredMethod("getViewRootImpl").apply { isAccessible = true }
         val surface = Class.forName("android.view.ViewRootImpl").getMethod("getSurfaceControl")
         val skip = SurfaceControl.Transaction::class.java.getMethod(
             "setSkipScreenshot", SurfaceControl::class.java, java.lang.Boolean.TYPE)
-        // ViewRootImpl may reuse the Java wrapper when replacing its native surface.
-        val nativeObject = runCatching {
-            SurfaceControl::class.java.getDeclaredField("mNativeObject").apply { isAccessible = true }
-        }.getOrNull()
     }
-    private val access by lazy { initialize(); runCatching { Access() } }
 
-    internal data class SurfaceTarget(val control: SurfaceControl, val nativeHandle: Long)
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
+    private object Api31 {
+        val access by lazy { initialize(); runCatching { Access() } }
+    }
 
+    internal data class SurfaceTarget(val control: Any)
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
     fun currentSurface(view: View): SurfaceTarget? {
         if (!view.isAttachedToWindow) return null
-        val api = access.getOrThrow()
+        val api = Api31.access.getOrThrow()
         val viewRoot = api.viewRoot.invoke(view) ?: return null
         val surface = api.surface.invoke(viewRoot) as? SurfaceControl ?: return null
         if (!surface.isValid) return null
-        return SurfaceTarget(surface, runCatching { api.nativeObject?.getLong(surface) }.getOrNull() ?: 0L)
+        return SurfaceTarget(surface)
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.S)
     fun setExcluded(target: SurfaceTarget, excluded: Boolean) {
         SurfaceControl.Transaction().use { transaction ->
-            access.getOrThrow().skip.invoke(transaction, target.control, excluded)
+            Api31.access.getOrThrow().skip.invoke(transaction, target.control, excluded)
             transaction.apply()
         }
     }

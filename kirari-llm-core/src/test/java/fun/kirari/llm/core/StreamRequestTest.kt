@@ -22,7 +22,7 @@ class StreamRequestTest {
             userPrompt = "user",
             imagesBase64 = listOf("abc123"),
             firstDeltaTimeoutMillis = 1_000L,
-            trustAllHttpsCertificates = false
+            allowUserCertificates = false
         )
 
         val messages = request.effectiveMessages()
@@ -63,7 +63,7 @@ class StreamRequestTest {
             userPrompt = "ignored",
             messages = explicit,
             firstDeltaTimeoutMillis = 1_000L,
-            trustAllHttpsCertificates = false
+            allowUserCertificates = false
         )
 
         assertEquals(explicit, request.effectiveMessages())
@@ -80,7 +80,7 @@ class StreamRequestTest {
             systemPrompt = "",
             userPrompt = "",
             firstDeltaTimeoutMillis = 1_000L,
-            trustAllHttpsCertificates = false
+            allowUserCertificates = false
         )
 
         val messages = request.effectiveMessages()
